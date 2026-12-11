@@ -188,16 +188,34 @@ async function downloadFromSingleGateway(params: {
   readonly chunkBytes: number;
   readonly signal?: AbortSignal;
 }): Promise<VerifiedDownloadResult> {
-  const url = `${params.gateway}/view/${encodeURIComponent(params.sourceSig)}`;
+  const encodedSig = encodeURIComponent(params.sourceSig);
+  const candidateUrls = [
+    `${params.gateway}/media/${encodedSig}`,
+    `${params.gateway}/view/${encodedSig}`,
+  ];
 
   // 1. Probe first 4 bytes via HTTP 206 Range request to verify GGUF magic header.
-  const probeRes = await fetch(url, {
-    method: "GET",
-    headers: { Range: "bytes=0-3" },
-    signal: params.signal,
-  });
-  if (!probeRes.ok && probeRes.status !== 206) {
-    throw new Error(`Gateway ${params.gateway} returned HTTP ${probeRes.status} for ${params.sourceSig}.`);
+  let url = candidateUrls[0];
+  let probeRes: Response | null = null;
+  for (let i = 0; i < candidateUrls.length; i += 1) {
+    url = candidateUrls[i];
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Range: "bytes=0-3" },
+      signal: params.signal,
+    });
+    if (res.ok || res.status === 206) {
+      probeRes = res;
+      break;
+    }
+    if ((res.status === 404 || res.status === 405) && i < candidateUrls.length - 1) {
+      await res.body?.cancel().catch(() => {});
+      continue;
+    }
+    throw new Error(`Gateway ${params.gateway} returned HTTP ${res.status} for ${params.sourceSig}.`);
+  }
+  if (!probeRes) {
+    throw new Error(`Gateway ${params.gateway} returned no valid payload for ${params.sourceSig}.`);
   }
 
   const rangeSupported = probeRes.status === 206;

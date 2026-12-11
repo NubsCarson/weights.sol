@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Zero-backend static IQ Pages playground for running on-chain GGUF open-weight LLMs and ElizaOS characters directly in the browser.",
+  "description": "Zero-backend static IQ Pages chat app for running permanent on-chain GGUF open-weight LLMs locally in the browser.",
   "author": "NubsCarson <nubs@nubs.site>",
   "license": "MIT",
   "workspaces": [
@@ -13,6 +13,7 @@
     "prepare:wasm": "node scripts/copy-wllama-wasm.mjs",
     "dev": "npm run prepare:wasm && vite",
     "build": "npm run prepare:wasm && vite build",
+    "build:pages": "node scripts/prepare-pages-export.mjs",
     "preview": "node scripts/local-preview-server.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/plugin-solana-weights/tsconfig.json --noEmit",
     "test:web": "vitest run",

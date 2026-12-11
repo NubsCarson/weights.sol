@@ -292,17 +292,21 @@ export function App() {
       engineRef.current = new BrowserWeightEngine();
     }
 
-    const candidateUrls = fallbackUrl && fallbackUrl !== primaryUrl
-      ? [primaryUrl, fallbackUrl]
-      : [primaryUrl];
+    const candidates: Array<{ url: string; gateway: string }> = [
+      { url: primaryUrl, gateway: settings.primaryGateway },
+    ];
+    if (fallbackUrl && fallbackUrl !== primaryUrl) {
+      candidates.push({ url: fallbackUrl, gateway: settings.fallbackGateway });
+    }
 
     let lastError: unknown = null;
     try {
-      for (const candidateUrl of candidateUrls) {
+      for (const candidate of candidates) {
         try {
           await engineRef.current.loadModel({
             modelKey: model.id,
-            url: candidateUrl,
+            url: candidate.url,
+            wasmGateway: candidate.gateway,
             expectedSha256: model.sha256,
             strictSha256: settings.strictSha256,
             nCtx: settings.contextSize,

@@ -103,7 +103,7 @@ beforeAll(async () => {
       res.end(payload);
     };
 
-    if (url.pathname === `/view/${VALID_SIG}`) {
+    if (url.pathname === `/media/${VALID_SIG}`) {
       serveBuffer(syntheticGguf);
       return;
     }

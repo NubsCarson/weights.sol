@@ -111,7 +111,7 @@ export function createStarterChats(): ChatThread[] {
             "llama-cli -m model.gguf -cnv",
             "```",
             "",
-            "Open the model dropdown at the top-left and click **Copy CLI** on any model to copy its ready-to-run command with the exact signature and hash filled in.",
+            "Open the model dropdown at the top-left and click **Copy curl** on any model to copy its ready-to-run command with the exact signature and hash filled in.",
           ].join("\n"),
         },
       ],

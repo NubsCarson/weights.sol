@@ -15,9 +15,11 @@ import {
   extractBoardRows,
   formatBytes,
   getDeviceCompatibility,
+  getForeverMagnetLink,
   mergeCatalogWithBoard,
   parseDeepLinkModel,
   parseForeverMagnetGgufManifest,
+  resolveModelUrl,
 } from "../src/forever-magnet.ts";
 import { isGgufMagic, parseContentRangeTotal } from "../src/gguf-verify.ts";
 import {
@@ -33,6 +35,7 @@ import {
   parseThinkOutput,
 } from "../src/thinking.ts";
 import { cleanTextForVoice } from "../src/voice-engine.ts";
+import { resolveWllamaWasmUrls } from "../src/wllama-engine.ts";
 
 const SAMPLE_SIG =
   "5x8M2nQ7rT9wK3vL4pJ6hG8fD2sA1zX9cV7bN6mK4jH3gF2dS1aP9oH8uY7tR6eW5qZ4xC3vB2nM1kL8jH7g";
@@ -270,6 +273,86 @@ describe("weights.sol core logic", () => {
     );
     expect(cleaned).toBe(
       "Hello Check Solana (SOL) and weights.sol. I put the code in your chat.",
+    );
+  });
+
+  it("builds exact Forever Magnet ?id= deep links and /media/ model URLs", () => {
+    const baseModel = VERIFIED_MODELS[0];
+    expect(getForeverMagnetLink(baseModel)).toBe("https://forevermagnet.sol.site/");
+
+    expect(
+      getForeverMagnetLink({
+        ...baseModel,
+        infoHash: "ABCDEF1234567890ABCDEF1234567890ABCDEF12",
+      }),
+    ).toBe("https://forevermagnet.sol.site/?id=abcdef1234567890abcdef1234567890abcdef12");
+
+    expect(
+      getForeverMagnetLink({
+        ...baseModel,
+        sourceSig: SAMPLE_SOURCE_SIG,
+        infoHash: "abcdef1234567890abcdef1234567890abcdef12",
+      }),
+    ).toBe(`https://forevermagnet.sol.site/?id=${SAMPLE_SOURCE_SIG}`);
+
+    expect(
+      getForeverMagnetLink({
+        ...baseModel,
+        manifestSig: SAMPLE_SIG,
+        sourceSig: SAMPLE_SOURCE_SIG,
+      }),
+    ).toBe(`https://forevermagnet.sol.site/?id=${SAMPLE_SIG}`);
+
+    expect(
+      resolveModelUrl(
+        { ...baseModel, sourceSig: SAMPLE_SOURCE_SIG },
+        "https://gateway.solanainternet.com/",
+        false,
+      ),
+    ).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`);
+
+    expect(
+      resolveModelUrl(
+        { ...baseModel, sourceSig: SAMPLE_SOURCE_SIG },
+        "https://gateway.solanainternet.com",
+        true,
+      ),
+    ).toBe(baseModel.localPath);
+  });
+
+  it("resolves wllama WASM binaries locally on loopback and via /media/<sig> on non-loopback hosts", () => {
+    const localWithSigs = resolveWllamaWasmUrls({
+      gateway: "https://gateway.solanainternet.com",
+      hostname: "127.0.0.1",
+      baseURI: "http://127.0.0.1:4173/",
+      wasmSig: SAMPLE_SIG,
+      compatWasmSig: SAMPLE_SOURCE_SIG,
+    });
+    expect(localWithSigs.defaultWasm).toBe("http://127.0.0.1:4173/wasm/wllama.wasm");
+    expect(localWithSigs.compatWasm).toBe("http://127.0.0.1:4173/wasm/wllama-compat.wasm");
+
+    const prodEmptySigs = resolveWllamaWasmUrls({
+      gateway: "https://gateway.solanainternet.com",
+      hostname: "weights.sol.site",
+      baseURI: "https://weights.sol.site/",
+      wasmSig: "",
+      compatWasmSig: "",
+    });
+    expect(prodEmptySigs.defaultWasm).toBe("https://weights.sol.site/wasm/wllama.wasm");
+    expect(prodEmptySigs.compatWasm).toBe("https://weights.sol.site/wasm/wllama-compat.wasm");
+
+    const prodWithSigs = resolveWllamaWasmUrls({
+      gateway: "https://gateway.solanainternet.com/",
+      hostname: "weights.sol.site",
+      baseURI: "https://weights.sol.site/",
+      wasmSig: SAMPLE_SIG,
+      compatWasmSig: SAMPLE_SOURCE_SIG,
+    });
+    expect(prodWithSigs.defaultWasm).toBe(
+      `https://gateway.solanainternet.com/media/${SAMPLE_SIG}`,
+    );
+    expect(prodWithSigs.compatWasm).toBe(
+      `https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`,
     );
   });
 });

@@ -1,7 +1,14 @@
 import { useEffect } from "react";
-import { FOREVER_MAGNET_URL, IQLABS_URL } from "../config.ts";
 import {
+  FOREVER_MAGNET_URL,
+  GITHUB_SOURCE_URL,
+  IQLABS_URL,
+  ONCHAIN_SOURCE_URL,
+} from "../config.ts";
+import {
+  ArrowUpRightIcon,
   CloseIcon,
+  CodeIcon,
   CompassIcon,
   SparkleIcon,
   TerminalIcon,
@@ -109,7 +116,46 @@ export function HowItWorksModal({ open, onClose }: HowItWorksModalProps) {
               </span>
             </div>
           </li>
+
+          <li className="guide-row">
+            <span className="guide-icon" aria-hidden="true">
+              <CodeIcon size={17} />
+            </span>
+            <div className="guide-row-text">
+              <strong>Source code on-chain</strong>
+              <span>
+                Even this site&apos;s source code is stored permanently on Solana via IQLabs (
+                <code>iq-git</code> repo <code>weights.sol.site</code>).
+              </span>
+            </div>
+          </li>
         </ul>
+
+        <div className="guide-source-section" aria-label="View source code">
+          <span className="guide-source-label">View source</span>
+          <div className="guide-source-links">
+            <a
+              href={ONCHAIN_SOURCE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="guide-source-link"
+              data-testid="source-link-onchain"
+            >
+              <span>On-chain (IQLabs)</span>
+              <ArrowUpRightIcon size={13} />
+            </a>
+            <a
+              href={GITHUB_SOURCE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="guide-source-link"
+              data-testid="source-link-github"
+            >
+              <span>GitHub</span>
+              <ArrowUpRightIcon size={13} />
+            </a>
+          </div>
+        </div>
 
         <div className="guide-actions">
           <button type="button" className="primary-btn guide-cta" onClick={onClose}>

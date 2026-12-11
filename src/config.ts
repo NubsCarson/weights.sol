@@ -5,9 +5,18 @@ export const SITE_DOMAIN = "weights.sol";
 export const SITE_HOST = "weights.sol.site";
 export const FOREVER_MAGNET_URL = "https://forevermagnet.sol.site";
 export const IQLABS_URL = "https://iqlabs.dev";
+export const ONCHAIN_SOURCE_URL =
+  "https://git.iqlabs.dev/Axo6KLwdT9ecCMMT3DMQTh67xxoiGdpusJwZdVoGJGLW/weights.sol.site";
+export const GITHUB_SOURCE_URL = "https://github.com/NubsCarson/weights-sol";
 export const DEFAULT_GATEWAY = "https://gateway.solanainternet.com";
 export const FALLBACK_GATEWAY = "https://gateway.iqlabs.dev";
 export const BOARD_PDA = "H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4";
+
+// Optional mainnet Solana txv1 signatures for wllama WASM binaries.
+// When populated, non-loopback hosts stream WASM from <gateway>/media/<sig>
+// so the IQ Git Pages bundle stays ~600 KB without bundling ~27 MiB of WASM.
+export const WLLAMA_WASM_SIG = "";
+export const WLLAMA_COMPAT_WASM_SIG = "";
 
 export const MOBILE_SAFE_MAX_BYTES = 350 * 1024 * 1024;
 export const DEFAULT_N_CTX = 2048;

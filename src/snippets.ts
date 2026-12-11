@@ -5,7 +5,7 @@ import type { ModelEntry } from "./types.ts";
 export function buildCurlLlamaSnippet(model: ModelEntry, gateway = DEFAULT_GATEWAY): string {
   const url =
     resolveModelUrl(model, gateway, false) ??
-    `${gateway.replace(/\/+$/, "")}/view/<SOLANA_MODEL_SIG>`;
+    `${gateway.replace(/\/+$/, "")}/media/<SOLANA_MODEL_SIG>`;
   const shaCheck = model.sha256
     ? `\necho "${model.sha256}  ${model.name}" | shasum -a 256 -c -`
     : "";

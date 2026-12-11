@@ -1,10 +1,14 @@
 import { Wllama } from "@wllama/wllama";
 import {
+  DEFAULT_GATEWAY,
   DEFAULT_MAX_TOKENS_FAST,
   DEFAULT_MAX_TOKENS_THINKING,
   DEFAULT_N_CTX,
   DEFAULT_N_THREADS,
+  WLLAMA_COMPAT_WASM_SIG,
+  WLLAMA_WASM_SIG,
 } from "./config.ts";
+import { isLoopbackHost, isValidSignature } from "./forever-magnet.ts";
 import { downloadAndVerifyGgufBlob, verifyGgufHeader } from "./gguf-verify.ts";
 import {
   estimateTokenCount,
@@ -48,19 +52,58 @@ interface ReasoningCapableDelta {
   readonly reasoning_content?: string | null;
 }
 
-function resolveRelativeAsset(relativePath: string): string {
-  return new URL(relativePath, document.baseURI).href;
+function resolveRelativeAsset(relativePath: string, baseURI?: string): string {
+  const base =
+    baseURI ?? (typeof document !== "undefined" ? document.baseURI : "http://localhost/");
+  return new URL(relativePath, base).href;
+}
+
+export interface ResolveWllamaWasmOptions {
+  readonly gateway?: string;
+  readonly hostname?: string;
+  readonly baseURI?: string;
+  readonly wasmSig?: string;
+  readonly compatWasmSig?: string;
+}
+
+export function resolveWllamaWasmUrls(options: ResolveWllamaWasmOptions = {}): {
+  readonly defaultWasm: string;
+  readonly compatWasm: string;
+} {
+  const hostname =
+    options.hostname ?? (typeof window !== "undefined" ? window.location.hostname : "localhost");
+  const loopback = isLoopbackHost(hostname);
+  const cleanGateway = (options.gateway || DEFAULT_GATEWAY).trim().replace(/\/+$/, "");
+  const wasmSig = (options.wasmSig ?? WLLAMA_WASM_SIG).trim();
+  const compatSig = (options.compatWasmSig ?? WLLAMA_COMPAT_WASM_SIG).trim();
+
+  const defaultWasm =
+    !loopback && isValidSignature(wasmSig)
+      ? `${cleanGateway}/media/${encodeURIComponent(wasmSig)}`
+      : resolveRelativeAsset("./wasm/wllama.wasm", options.baseURI);
+
+  const compatWasm =
+    !loopback && isValidSignature(compatSig)
+      ? `${cleanGateway}/media/${encodeURIComponent(compatSig)}`
+      : resolveRelativeAsset("./wasm/wllama-compat.wasm", options.baseURI);
+
+  return { defaultWasm, compatWasm };
 }
 
 export class BrowserWeightEngine {
   private wllama: Wllama | null = null;
   private loadedModelKey: string | null = null;
+  private activeWasmGateway: string | null = null;
 
-  private ensureInstance(): Wllama {
-    if (this.wllama) return this.wllama;
+  private ensureInstance(wasmGateway?: string): Wllama {
+    const gatewayKey = (wasmGateway || DEFAULT_GATEWAY).trim().replace(/\/+$/, "");
+    if (this.wllama && this.activeWasmGateway === gatewayKey) {
+      return this.wllama;
+    }
+    const { defaultWasm, compatWasm } = resolveWllamaWasmUrls({ gateway: gatewayKey });
     const instance = new Wllama(
       {
-        default: resolveRelativeAsset("./wasm/wllama.wasm"),
+        default: defaultWasm,
       },
       {
         suppressNativeLog: true,
@@ -68,9 +111,10 @@ export class BrowserWeightEngine {
       },
     );
     instance.setCompat({
-      wasm: resolveRelativeAsset("./wasm/wllama-compat.wasm"),
+      wasm: compatWasm,
     });
     this.wllama = instance;
+    this.activeWasmGateway = gatewayKey;
     return instance;
   }
 
@@ -88,11 +132,13 @@ export class BrowserWeightEngine {
       this.wllama = null;
     }
     this.loadedModelKey = null;
+    this.activeWasmGateway = null;
   }
 
   public async loadModel(options: {
     modelKey: string;
     url: string;
+    wasmGateway?: string;
     expectedSha256?: string;
     strictSha256: boolean;
     nCtx?: number;
@@ -117,7 +163,7 @@ export class BrowserWeightEngine {
     }
 
     await this.unload();
-    const instance = this.ensureInstance();
+    const instance = this.ensureInstance(options.wasmGateway);
 
     if (options.strictSha256 && options.expectedSha256) {
       options.onProgress?.({

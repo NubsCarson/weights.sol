@@ -10,6 +10,7 @@ import type { BoardSyncResult, DeviceCompatibility, ModelEntry } from "./types.t
 
 const SOLANA_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,96}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const INFOHASH_HEX_RE = /^[a-f0-9]{40}$/i;
 const SAFE_LOCAL_NAME_RE = /^[A-Za-z0-9._-]+\.gguf$/i;
 
 export function isValidSignature(value: unknown): value is string {
@@ -18,6 +19,10 @@ export function isValidSignature(value: unknown): value is string {
 
 export function isValidSha256(value: unknown): value is string {
   return typeof value === "string" && SHA256_HEX_RE.test(value.trim());
+}
+
+export function isValidInfoHash(value: unknown): value is string {
+  return typeof value === "string" && INFOHASH_HEX_RE.test(value.trim());
 }
 
 export function getDeviceCompatibility(bytes: number): DeviceCompatibility {
@@ -55,7 +60,7 @@ export function resolveModelUrl(
     return model.localPath;
   }
   if (model.sourceSig && isValidSignature(model.sourceSig)) {
-    return `${cleanGateway}/view/${encodeURIComponent(model.sourceSig)}`;
+    return `${cleanGateway}/media/${encodeURIComponent(model.sourceSig.trim())}`;
   }
   if (model.localPath) {
     return model.localPath;
@@ -66,10 +71,13 @@ export function resolveModelUrl(
 export function getForeverMagnetLink(model: ModelEntry): string {
   const base = FOREVER_MAGNET_URL.replace(/\/+$/, "");
   if (model.manifestSig && isValidSignature(model.manifestSig)) {
-    return `${base}/?archive=${encodeURIComponent(model.manifestSig)}`;
+    return `${base}/?id=${encodeURIComponent(model.manifestSig.trim())}`;
   }
   if (model.sourceSig && isValidSignature(model.sourceSig)) {
-    return `${base}/?archive=${encodeURIComponent(model.sourceSig)}`;
+    return `${base}/?id=${encodeURIComponent(model.sourceSig.trim())}`;
+  }
+  if (model.infoHash && isValidInfoHash(model.infoHash)) {
+    return `${base}/?id=${encodeURIComponent(model.infoHash.trim().toLowerCase())}`;
   }
   return `${base}/`;
 }
