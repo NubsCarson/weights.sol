@@ -237,8 +237,12 @@ export class BrowserWeightEngine {
       },
     };
 
+    const loadUrl = /\.gguf(?:\?.*)?$/i.test(resolvedUrl)
+      ? resolvedUrl
+      : `${resolvedUrl}${resolvedUrl.includes("?") ? "&" : "?"}filename=${encodeURIComponent(options.modelKey)}.gguf`;
+
     try {
-      await instance.loadModelFromUrl(resolvedUrl, {
+      await instance.loadModelFromUrl(loadUrl, {
         ...loadParams,
         useCache: true,
       });
@@ -247,7 +251,7 @@ export class BrowserWeightEngine {
       const msg = error instanceof Error ? error.message : String(error);
       if (/no space|quota|storage/i.test(msg)) {
         await instance.cacheManager.clear().catch(() => {});
-        await instance.loadModelFromUrl(resolvedUrl, {
+        await instance.loadModelFromUrl(loadUrl, {
           ...loadParams,
           useCache: true,
         });
