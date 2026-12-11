@@ -1,6 +1,12 @@
 import { useEffect } from "react";
 import { FOREVER_MAGNET_URL, IQLABS_URL } from "../config.ts";
-import { CloseIcon } from "./Icons.tsx";
+import {
+  CloseIcon,
+  CompassIcon,
+  SparkleIcon,
+  TerminalIcon,
+  WeightsMarkIcon,
+} from "./Icons.tsx";
 
 interface HowItWorksModalProps {
   readonly open: boolean;
@@ -30,103 +36,83 @@ export function HowItWorksModal({ open, onClose }: HowItWorksModalProps) {
         aria-labelledby="how-it-works-title"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="modal-header">
-          <h2 id="how-it-works-title" className="modal-title">
+        <button
+          type="button"
+          className="icon-btn guide-close-btn"
+          aria-label="Close"
+          onClick={onClose}
+        >
+          <CloseIcon size={18} />
+        </button>
+
+        <div className="guide-hero">
+          <div className="guide-mark" aria-hidden="true">
+            <WeightsMarkIcon size={34} />
+          </div>
+          <h2 id="how-it-works-title" className="guide-title">
             How weights.sol works
           </h2>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Close guide"
-            onClick={onClose}
-          >
-            <CloseIcon size={18} />
-          </button>
-        </div>
-
-        <div className="modal-body scroller">
-          <p className="modal-copy muted">
-            Chat with open-source AI models right inside your browser. No account, no subscription,
-            and no AI company server reading your messages.
+          <p className="guide-subtitle">
+            On-chain open weights, running locally in your browser.
           </p>
-
-          <ol className="guide-steps">
-            <li className="guide-step">
-              <span className="guide-step-num">1</span>
-              <div className="guide-step-copy">
-                <strong>Saved permanently on Solana</strong>
-                <span>
-                  Both this website and the AI model files are stored on-chain via{" "}
-                  <a href={IQLABS_URL} target="_blank" rel="noopener noreferrer" className="prose-link">
-                    IQLabs
-                  </a>{" "}
-                  and indexed on{" "}
-                  <a
-                    href={FOREVER_MAGNET_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="prose-link"
-                  >
-                    Forever Magnet
-                  </a>
-                  , so nobody can take them down or put them behind an ID wall.
-                </span>
-              </div>
-            </li>
-
-            <li className="guide-step">
-              <span className="guide-step-num">2</span>
-              <div className="guide-step-copy">
-                <strong>Runs directly on your device</strong>
-                <span>
-                  Pick a model in the top-left menu. Your browser downloads it once, verifies it,
-                  and runs it locally on your own hardware. Everything you type or say stays private
-                  on your machine.
-                </span>
-              </div>
-            </li>
-
-            <li className="guide-step">
-              <span className="guide-step-num">3</span>
-              <div className="guide-step-copy">
-                <strong>Chat, speak, or pull offline</strong>
-                <span>
-                  Type normally, attach text or code files, or tap the waveform button for local
-                  Voice Mode. Want native GPU speed? Open the model menu and click{" "}
-                  <strong>Copy CLI</strong> to run the exact same file offline in{" "}
-                  <code>llama.cpp</code>.
-                </span>
-              </div>
-            </li>
-          </ol>
-
-          <div className="guide-tip-box">
-            <div>
-              <strong>Phones:</strong> Use <strong>LFM2 350M</strong> for fast, smooth mobile chat.
-            </div>
-            <div>
-              <strong>Laptops &amp; desktops:</strong> Use <strong>LFM2.5 1.2B</strong> for fast
-              everyday chat or <strong>Qwen3.5 2B</strong> with <strong>Thinking</strong> turned on.
-            </div>
-          </div>
         </div>
 
-        <div className="modal-footer modal-footer-between">
-          <div className="guide-links">
-            <a
-              href={FOREVER_MAGNET_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="prose-link"
-            >
-              Forever Magnet
-            </a>
-            <span aria-hidden="true">·</span>
-            <a href={IQLABS_URL} target="_blank" rel="noopener noreferrer" className="prose-link">
-              IQLabs
-            </a>
-          </div>
-          <button type="button" className="primary-btn" onClick={onClose}>
+        <ul className="guide-list">
+          <li className="guide-row">
+            <span className="guide-icon" aria-hidden="true">
+              <CompassIcon size={17} />
+            </span>
+            <div className="guide-row-text">
+              <strong>Permanent on Solana</strong>
+              <span>
+                Models are stored via{" "}
+                <a href={IQLABS_URL} target="_blank" rel="noopener noreferrer" className="prose-link">
+                  IQLabs
+                </a>{" "}
+                and indexed on{" "}
+                <a
+                  href={FOREVER_MAGNET_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="prose-link"
+                >
+                  Forever Magnet
+                </a>
+                . No takedowns or accounts.
+              </span>
+            </div>
+          </li>
+
+          <li className="guide-row">
+            <span className="guide-icon" aria-hidden="true">
+              <SparkleIcon size={17} />
+            </span>
+            <div className="guide-row-text">
+              <strong>Private local inference</strong>
+              <span>
+                Your browser downloads the model once and runs every chat and voice turn on your own
+                device.
+              </span>
+            </div>
+          </li>
+
+          <li className="guide-row">
+            <span className="guide-icon" aria-hidden="true">
+              <TerminalIcon size={17} />
+            </span>
+            <div className="guide-row-text">
+              <strong>Phones, desktops &amp; CLI</strong>
+              <span>
+                Pick <strong>LFM2 350M</strong> on phones, <strong>LFM2.5 1.2B</strong> or{" "}
+                <strong>Qwen3.5 2B</strong> on laptops, or copy the CLI command for{" "}
+                <code>llama.cpp</code>.
+              </span>
+            </div>
+          </li>
+        </ul>
+
+        <div className="guide-actions">
+          <button type="button" className="primary-btn guide-cta" onClick={onClose}>
             Got it
           </button>
         </div>
