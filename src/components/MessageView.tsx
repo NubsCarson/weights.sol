@@ -163,6 +163,19 @@ function MarkdownContent({ content }: { readonly content: string }) {
         if (block.type === "code") {
           return <CodeBlock key={index} lang={block.lang} code={block.code} />;
         }
+        if (block.type === "image") {
+          return (
+            <figure key={index} className="prose-figure">
+              <img
+                src={block.src}
+                alt={block.alt}
+                className="prose-image"
+                loading="lazy"
+              />
+              {block.alt ? <figcaption className="prose-caption">{block.alt}</figcaption> : null}
+            </figure>
+          );
+        }
         if (block.type === "blockquote") {
           return (
             <blockquote key={index} className="prose-quote">

@@ -42,8 +42,21 @@ type AsrPipeline = (
   options?: Record<string, unknown>,
 ) => Promise<{ text?: string } | Array<{ text?: string }>>;
 
-let kokoroPromise: Promise<KokoroInstance> | null = null;
+let kokoroPromise: Promise<{ tts: KokoroInstance; backend: "webgpu" | "wasm" }> | null = null;
 let whisperPromise: Promise<AsrPipeline> | null = null;
+
+async function hasWebGpu(): Promise<boolean> {
+  try {
+    const nav = globalThis.navigator as Navigator & {
+      gpu?: { requestAdapter?: () => Promise<unknown | null> };
+    };
+    if (!nav?.gpu?.requestAdapter) return false;
+    const adapter = await nav.gpu.requestAdapter();
+    return Boolean(adapter);
+  } catch {
+    return false;
+  }
+}
 
 function installLocalFetchProxy(origin: string) {
   if (origin) {
@@ -82,11 +95,36 @@ function postProgress(stage: "tts" | "stt", label: string, pct: number) {
   });
 }
 
-async function getKokoro(): Promise<KokoroInstance> {
+async function getKokoro(): Promise<{ tts: KokoroInstance; backend: "webgpu" | "wasm" }> {
   if (!kokoroPromise) {
     kokoroPromise = (async () => {
-      postProgress("tts", "Loading Kokoro-82M TTS (88 MiB local ONNX)...", 8);
       const kokoroMod = await import("kokoro-js");
+      const gpuAvailable = await hasWebGpu();
+
+      if (gpuAvailable) {
+        try {
+          postProgress("tts", "Loading Kokoro-82M (WebGPU fp16)...", 10);
+          const tts = await kokoroMod.KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
+            dtype: "fp16",
+            device: "webgpu",
+            progress_callback: (info: { status?: string; progress?: number; file?: string }) => {
+              if (typeof info?.progress === "number") {
+                postProgress(
+                  "tts",
+                  `Loading Kokoro-82M WebGPU (${info.file ? info.file.split("/").pop() : "weights"})...`,
+                  info.progress,
+                );
+              }
+            },
+          });
+          postProgress("tts", "Kokoro-82M WebGPU ready", 100);
+          return { tts: tts as unknown as KokoroInstance, backend: "webgpu" as const };
+        } catch {
+          // Fall back cleanly to universal q8 WASM
+        }
+      }
+
+      postProgress("tts", "Loading Kokoro-82M (88 MiB WASM)...", 10);
       const tts = await kokoroMod.KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
         dtype: "q8",
         device: "wasm",
@@ -100,8 +138,8 @@ async function getKokoro(): Promise<KokoroInstance> {
           }
         },
       });
-      postProgress("tts", "Kokoro-82M TTS ready", 100);
-      return tts as unknown as KokoroInstance;
+      postProgress("tts", "Kokoro-82M WASM ready", 100);
+      return { tts: tts as unknown as KokoroInstance, backend: "wasm" as const };
     })().catch((error) => {
       kokoroPromise = null;
       throw error;
@@ -149,9 +187,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   try {
     if (msg.type === "warmup") {
-      await getKokoro();
+      const { backend } = await getKokoro();
       await getWhisper();
-      self.postMessage({ type: "response", id: msg.id, ok: true });
+      self.postMessage({ type: "response", id: msg.id, ok: true, backend });
       return;
     }
 
@@ -176,7 +214,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     }
 
     if (msg.type === "speak") {
-      const tts = await getKokoro();
+      const { tts, backend } = await getKokoro();
       const startedAt = performance.now();
       const result = await tts.generate(msg.text, {
         voice: msg.voice,
@@ -192,6 +230,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           audio: audioCopy,
           sampleRate: result.sampling_rate || 24000,
           latencyMs,
+          backend,
         },
         { transfer: [audioCopy.buffer] },
       );

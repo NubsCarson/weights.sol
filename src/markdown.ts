@@ -3,7 +3,8 @@ export type MarkdownBlock =
   | { readonly type: "paragraph"; readonly text: string }
   | { readonly type: "code"; readonly lang: string; readonly code: string }
   | { readonly type: "list"; readonly ordered: boolean; readonly items: readonly string[] }
-  | { readonly type: "blockquote"; readonly text: string };
+  | { readonly type: "blockquote"; readonly text: string }
+  | { readonly type: "image"; readonly alt: string; readonly src: string };
 
 export type InlineToken =
   | { readonly type: "text"; readonly value: string }
@@ -31,6 +32,14 @@ export function isSafeHttpUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isSafeImageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (/^\.\/[a-zA-Z0-9._/-]+\.(?:png|jpe?g|webp|gif|svg)$/i.test(trimmed)) {
+    return !trimmed.includes("..");
+  }
+  return isSafeHttpUrl(trimmed);
 }
 
 export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
@@ -65,6 +74,18 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
         lang,
         code: codeLines.join("\n"),
       });
+      continue;
+    }
+
+    // Standalone image: ![alt](src)
+    const imageMatch = /^!\[([^\]]*)\]\(([^\s)]+)\)\s*$/.exec(line.trim());
+    if (imageMatch && isSafeImageUrl(imageMatch[2])) {
+      blocks.push({
+        type: "image",
+        alt: imageMatch[1].trim(),
+        src: imageMatch[2].trim(),
+      });
+      i += 1;
       continue;
     }
 
@@ -116,6 +137,7 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
       i < lines.length &&
       lines[i].trim() &&
       !/^```/.test(lines[i].trim()) &&
+      !/^!\[[^\]]*\]\([^\s)]+\)\s*$/.test(lines[i].trim()) &&
       !/^(#{1,3})\s+/.test(lines[i].trim()) &&
       !/^\s*>\s?/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&

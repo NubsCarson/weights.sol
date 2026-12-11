@@ -185,9 +185,14 @@ export class NeuralVoiceClient {
   private pending = new Map<number, PendingResolver>();
   private progressListeners = new Set<(event: NeuralVoiceProgress) => void>();
   private ready = false;
+  private backend: "webgpu" | "wasm" = "wasm";
 
   isReady(): boolean {
     return this.ready;
+  }
+
+  getBackend(): "webgpu" | "wasm" {
+    return this.backend;
   }
 
   onProgress(listener: (event: NeuralVoiceProgress) => void): () => void {
@@ -252,10 +257,12 @@ export class NeuralVoiceClient {
     });
   }
 
-  async warmup(): Promise<void> {
-    if (this.ready) return;
-    await this.request({ type: "warmup" });
+  async warmup(): Promise<"webgpu" | "wasm"> {
+    if (this.ready) return this.backend;
+    const res = await this.request({ type: "warmup" });
+    this.backend = res.backend === "webgpu" ? "webgpu" : "wasm";
     this.ready = true;
+    return this.backend;
   }
 
   async transcribe(audio: Float32Array): Promise<{ text: string; latencyMs: number }> {
@@ -271,12 +278,20 @@ export class NeuralVoiceClient {
     text: string,
     voice: NeuralVoiceId,
     speed = 1.05,
-  ): Promise<{ audio: Float32Array; sampleRate: number; latencyMs: number }> {
+  ): Promise<{
+    audio: Float32Array;
+    sampleRate: number;
+    latencyMs: number;
+    backend: "webgpu" | "wasm";
+  }> {
     const res = await this.request({ type: "speak", text, voice, speed });
+    const backend = res.backend === "webgpu" ? "webgpu" : "wasm";
+    this.backend = backend;
     return {
       audio: res.audio as Float32Array,
       sampleRate: Number(res.sampleRate ?? 24000),
       latencyMs: Number(res.latencyMs ?? 0),
+      backend,
     };
   }
 

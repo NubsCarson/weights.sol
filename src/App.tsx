@@ -15,6 +15,7 @@ import {
   CodeIcon,
   CompassIcon,
   FileTextIcon,
+  HelpCircleIcon,
   LightbulbIcon,
   MicIcon,
   MicOffIcon,
@@ -29,6 +30,7 @@ import {
   WeightsMarkIcon,
 } from "./components/Icons.tsx";
 import { DeleteChatModal } from "./components/DeleteChatModal.tsx";
+import { HowItWorksModal } from "./components/HowItWorksModal.tsx";
 import { MessageView } from "./components/MessageView.tsx";
 import { ModelPopover } from "./components/ModelPopover.tsx";
 import { OomModal } from "./components/OomModal.tsx";
@@ -170,6 +172,7 @@ export function App() {
 
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
   const [boardModels, setBoardModels] = useState<readonly ModelEntry[]>([]);
@@ -199,7 +202,6 @@ export function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobileViewport());
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
-  const [bannerDismissed, setBannerDismissed] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(getInitialTheme);
   const [thinkingEnabled, setThinkingEnabled] = useState(false);
 
@@ -867,31 +869,20 @@ export function App() {
       />
 
       <div className="main-column">
-        {!bannerDismissed ? (
-          <div className="fm-top-banner" role="region" aria-label="Announcement">
-            <a
-              className="fm-banner-link"
-              href={FOREVER_MAGNET_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <span>All models are stored permanently on Solana via Forever Magnet</span>
-              <span className="fm-banner-host">
-                forevermagnet.sol.site
-                <ArrowUpRightIcon size={12} />
-              </span>
-            </a>
-            <button
-              type="button"
-              className="fm-banner-dismiss"
-              title="Dismiss announcement"
-              aria-label="Dismiss announcement"
-              onClick={() => setBannerDismissed(true)}
-            >
-              <CloseIcon size={13} />
-            </button>
-          </div>
-        ) : null}
+        <div className="fm-top-banner" role="region" aria-label="Announcement">
+          <a
+            className="fm-banner-link"
+            href={FOREVER_MAGNET_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>All models are stored permanently on Solana via Forever Magnet</span>
+            <span className="fm-banner-host">
+              forevermagnet.sol.site
+              <ArrowUpRightIcon size={12} />
+            </span>
+          </a>
+        </div>
 
         <header className="top-bar">
           <div className="top-bar-left">
@@ -982,6 +973,16 @@ export function App() {
                 />
               </div>
             ) : null}
+            <button
+              type="button"
+              className="icon-btn"
+              data-testid="btn-open-help"
+              title="How weights.sol works"
+              aria-label="How weights.sol works"
+              onClick={() => setHelpOpen(true)}
+            >
+              <HelpCircleIcon size={18} />
+            </button>
             <button
               type="button"
               className="icon-btn"
@@ -1183,50 +1184,50 @@ export function App() {
               onChange={(event) => void handleAttachFiles(event.target.files)}
             />
 
-            <div className="growable-textarea" data-replicated-value={promptInput}>
-              <label htmlFor="prompt-input" className="visually-hidden">
-                Ask anything
-              </label>
-              <textarea
-                ref={textareaRef}
-                id="prompt-input"
-                className="prompt-input"
-                rows={1}
-                value={promptInput}
-                onChange={(event) => setPromptInput(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
-                    if (voiceActive) {
-                      const typed = promptInput.trim();
-                      if (typed) {
-                        setPromptInput("");
-                        voice.submitTypedVoicePrompt(typed);
+            <div className="composer-row">
+              <button
+                type="button"
+                className="composer-icon-btn composer-attach-btn"
+                title="Attach text or code file"
+                aria-label="Attach text or code file"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <PlusIcon size={18} />
+              </button>
+
+              <div className="growable-textarea" data-replicated-value={promptInput}>
+                <label htmlFor="prompt-input" className="visually-hidden">
+                  Ask anything
+                </label>
+                <textarea
+                  ref={textareaRef}
+                  id="prompt-input"
+                  className="prompt-input"
+                  rows={1}
+                  value={promptInput}
+                  onChange={(event) => setPromptInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      if (voiceActive) {
+                        const typed = promptInput.trim();
+                        if (typed) {
+                          setPromptInput("");
+                          voice.submitTypedVoicePrompt(typed);
+                        }
+                        return;
                       }
-                      return;
+                      void handleSendPrompt();
                     }
-                    void handleSendPrompt();
-                  }
-                }}
-                placeholder={voiceActive ? "Type" : "Ask anything"}
-                autoComplete="off"
-                spellCheck
-              />
-            </div>
+                  }}
+                  placeholder={voiceActive ? "Type" : "Ask anything"}
+                  autoComplete="off"
+                  spellCheck
+                />
+              </div>
 
-            <div className="composer-toolbar">
-              <div className="composer-tools-left">
-                <button
-                  type="button"
-                  className="composer-icon-btn"
-                  title="Attach text or code file"
-                  aria-label="Attach text or code file"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <PlusIcon size={17} />
-                </button>
-
-                {currentSupportsThinking ? (
+              <div className="composer-tools-right">
+                {!voiceActive && currentSupportsThinking ? (
                   <button
                     type="button"
                     className="composer-chip"
@@ -1239,13 +1240,11 @@ export function App() {
                     }
                     onClick={() => setThinkingEnabled((prev) => !prev)}
                   >
-                    <LightbulbIcon size={15} />
+                    <LightbulbIcon size={14} />
                     <span>{thinkingEnabled ? "Thinking: On" : "Thinking"}</span>
                   </button>
                 ) : null}
-              </div>
 
-              <div className="composer-tools-right">
                 {generating && liveTokPerSec > 0 ? (
                   <span className="live-speed-badge">{liveTokPerSec.toFixed(1)} tok/s</span>
                 ) : null}
@@ -1398,6 +1397,8 @@ export function App() {
         onCancel={() => setPendingDeleteChat(null)}
         onConfirm={(chat) => handleConfirmDeleteChat(chat.id)}
       />
+
+      <HowItWorksModal open={helpOpen} onClose={() => setHelpOpen(false)} />
 
       <SettingsModal
         open={settingsOpen}

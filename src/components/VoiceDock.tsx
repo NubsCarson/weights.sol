@@ -25,6 +25,7 @@ export type VoicePhase =
   | "listening"
   | "transcribing"
   | "thinking"
+  | "generating"
   | "speaking";
 
 interface SpeechRecognitionAlternativeLike {
@@ -204,6 +205,14 @@ export function useVoiceSession({ active, onRunVoiceTurn }: UseVoiceSessionOptio
       signal.addEventListener("abort", onAbort, { once: true });
 
       const utterance = new SpeechSynthesisUtterance(clean);
+      const voices = window.speechSynthesis.getVoices();
+      const preferredVoice =
+        voices.find((v) => v.localService && /samantha|ava|zoe|allison|daniel|alex/i.test(v.name)) ??
+        voices.find((v) => v.localService && /^en/i.test(v.lang)) ??
+        voices.find((v) => /^en/i.test(v.lang));
+      if (preferredVoice) {
+        utterance.voice = preferredVoice;
+      }
       utterance.rate = 1.04;
       utterance.onstart = () => {
         browserSpeakTimerRef.current = window.setInterval(() => {
@@ -216,31 +225,54 @@ export function useVoiceSession({ active, onRunVoiceTurn }: UseVoiceSessionOptio
     });
   }, []);
 
-  const speakNeuralSentenceStream = useCallback(
+  const speakNeuralSmooth = useCallback(
     async (
       text: string,
       voice: NeuralVoiceId,
       signal: AbortSignal,
-    ): Promise<number> => {
-      const sentences = splitVoiceSentences(text);
-      if (sentences.length === 0) return 0;
+      onAudioStart: () => void,
+    ): Promise<{ latencyMs: number; backend: "webgpu" | "wasm" }> => {
+      const cleaned = cleanTextForVoice(text);
+      if (!cleaned) return { latencyMs: 0, backend: "wasm" };
 
       const client = getSharedNeuralVoiceClient();
+      const backend = client.getBackend();
+
+      // On CPU WASM, synthesize the whole concise reply in ONE continuous buffer
+      // so there is NEVER an awkward pause between sentences.
+      // On WebGPU (10x faster than real-time), stream sentences with zero gaps!
+      if (backend !== "webgpu") {
+        const synth = await client.speak(cleaned, voice, 1.05);
+        if (signal.aborted) return { latencyMs: synth.latencyMs, backend: synth.backend };
+        onAudioStart();
+        await playPcmAudio({
+          audio: synth.audio,
+          sampleRate: synth.sampleRate,
+          onLevel: (lvl) => setOrbLevel(lvl),
+          signal,
+        });
+        return { latencyMs: synth.latencyMs, backend: synth.backend };
+      }
+
+      const sentences = splitVoiceSentences(cleaned);
+      if (sentences.length === 0) return { latencyMs: 0, backend };
+
       let firstLatencyMs = 0;
-      // Pipeline sentence synthesis: kick off next sentence while current one plays!
       let nextSynthPromise: Promise<{
         audio: Float32Array;
         sampleRate: number;
         latencyMs: number;
+        backend: "webgpu" | "wasm";
       }> | null = client.speak(sentences[0], voice, 1.05);
 
       for (let i = 0; i < sentences.length; i += 1) {
         if (signal.aborted || !nextSynthPromise) break;
         const synth = await nextSynthPromise;
         if (signal.aborted) break;
-        if (i === 0) firstLatencyMs = synth.latencyMs;
-
-        // Pre-synthesize the next sentence while playing this one
+        if (i === 0) {
+          firstLatencyMs = synth.latencyMs;
+          onAudioStart();
+        }
         nextSynthPromise =
           i + 1 < sentences.length ? client.speak(sentences[i + 1], voice, 1.05) : null;
 
@@ -252,7 +284,7 @@ export function useVoiceSession({ active, onRunVoiceTurn }: UseVoiceSessionOptio
         });
       }
 
-      return firstLatencyMs;
+      return { latencyMs: firstLatencyMs, backend };
     },
     [],
   );
@@ -291,8 +323,6 @@ export function useVoiceSession({ active, onRunVoiceTurn }: UseVoiceSessionOptio
           return;
         }
 
-        setPhase("speaking");
-
         const parts: string[] = [];
         parts.push(sttMs !== null ? `Whisper ${sttMs}ms` : "Browser STT");
         if (result.tokensPerSecond > 0) {
@@ -306,19 +336,21 @@ export function useVoiceSession({ active, onRunVoiceTurn }: UseVoiceSessionOptio
             await client.warmup();
             setLoadProgress(null);
             if (controller.signal.aborted || token !== sessionTokenRef.current) return;
-            setPhase("speaking");
           }
+          setPhase("generating");
           setMetricsText(`${parts.join(" · ")} · Kokoro...`);
-          const firstMs = await speakNeuralSentenceStream(
+          const { latencyMs, backend } = await speakNeuralSmooth(
             result.replyText,
             voiceRef.current,
             controller.signal,
+            () => setPhase("speaking"),
           );
           if (!controller.signal.aborted) {
-            parts.push(`Kokoro ${firstMs}ms`);
+            parts.push(`Kokoro ${backend.toUpperCase()} ${latencyMs}ms`);
             setMetricsText(parts.join(" · "));
           }
         } else {
+          setPhase("speaking");
           parts.push("Browser TTS");
           setMetricsText(parts.join(" · "));
           await speakBrowserText(result.replyText, controller.signal);
@@ -343,7 +375,7 @@ export function useVoiceSession({ active, onRunVoiceTurn }: UseVoiceSessionOptio
         setPhase("idle");
       }
     },
-    [speakBrowserText, speakNeuralSentenceStream],
+    [speakBrowserText, speakNeuralSmooth],
   );
 
   const startBrowserListening = useCallback(
@@ -737,12 +769,13 @@ export function useVoiceSession({ active, onRunVoiceTurn }: UseVoiceSessionOptio
           setLoadProgress(null);
         }
         if (controller.signal.aborted || token !== sessionTokenRef.current) return;
-        setPhase("speaking");
+        setPhase("generating");
         const synth = await client.speak(SAMPLE_VOICE_LINE, voiceRef.current, 1.05);
         if (controller.signal.aborted || token !== sessionTokenRef.current) return;
+        setPhase("speaking");
         const label =
           NEURAL_VOICES.find((v) => v.id === voiceRef.current)?.label ?? voiceRef.current;
-        setMetricsText(`Kokoro-82M (${label}) · ${synth.latencyMs}ms`);
+        setMetricsText(`Kokoro ${synth.backend.toUpperCase()} (${label}) · ${synth.latencyMs}ms`);
         await playPcmAudio({
           audio: synth.audio,
           sampleRate: synth.sampleRate,
@@ -771,7 +804,7 @@ export function useVoiceSession({ active, onRunVoiceTurn }: UseVoiceSessionOptio
   }, [speakBrowserText, startListening, stopAudioAndMic]);
 
   const handleOrbClick = useCallback(() => {
-    if (phase === "speaking" || phase === "thinking") {
+    if (phase === "speaking" || phase === "thinking" || phase === "generating") {
       setMuted(false);
       mutedRef.current = false;
       startListening();
@@ -860,21 +893,22 @@ export function VoiceOrbDock({
 }: VoiceOrbDockProps) {
   const orbScale = (1 + orbLevel * 0.16).toFixed(3);
 
-  const subtleHint = (() => {
-    if (voiceError) return null;
+  const phaseLabel = (() => {
     if (phase === "loading") {
       return loadProgress
         ? `${loadProgress.label} (${loadProgress.pct}%)`
         : "Loading Whisper + Kokoro...";
     }
-    if (phase === "transcribing") return "Transcribing locally...";
+    if (phase === "transcribing") return "Transcribing...";
     if (phase === "thinking") return "Thinking...";
-    if (interimText) return `“${interimText}”`;
-    if (phase === "listening" && speechDetected && mode === "neural") {
-      return "Listening... pause or tap orb to send";
+    if (phase === "generating") return "Generating voice...";
+    if (phase === "speaking") return "Speaking";
+    if (phase === "listening") {
+      return speechDetected && mode === "neural"
+        ? "Listening... pause or tap to send"
+        : "Listening";
     }
-    if (muted) return "Mic muted";
-    return null;
+    return muted ? "Mic muted" : "Tap orb to talk";
   })();
 
   const orbAriaLabel =
@@ -901,9 +935,9 @@ export function VoiceOrbDock({
             </button>
           ) : null}
         </div>
-      ) : subtleHint ? (
+      ) : interimText ? (
         <div className="voice-dock-hint" aria-live="polite">
-          {subtleHint}
+          “{interimText}”
         </div>
       ) : null}
 
@@ -921,6 +955,10 @@ export function VoiceOrbDock({
         <span className="voice-sphere-cloud voice-sphere-cloud-b" />
         <span className="voice-sphere-glow" />
       </button>
+
+      <span className="voice-phase-label" aria-live="polite">
+        {phaseLabel}
+      </span>
     </div>
   );
 }
@@ -1022,7 +1060,12 @@ export function VoiceSettingsPopover({
         <button
           type="button"
           className="voice-sample-btn"
-          disabled={phase === "loading" || phase === "transcribing" || phase === "thinking"}
+          disabled={
+            phase === "loading" ||
+            phase === "transcribing" ||
+            phase === "thinking" ||
+            phase === "generating"
+          }
           onClick={onSampleVoice}
         >
           <VolumeIcon size={14} />
