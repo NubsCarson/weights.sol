@@ -6,7 +6,7 @@ All models are stored permanently on Solana via [IQLabs](https://iqlabs.dev) and
 
 - **Live site:** `https://weights.sol.site`
 - **On-chain source (IQ Git):** `https://git.iqlabs.dev/Axo6KLwdT9ecCMMT3DMQTh67xxoiGdpusJwZdVoGJGLW/weights.sol.site`
-- **GitHub:** `https://github.com/NubsCarson/weights-sol`
+- **GitHub:** `https://github.com/NubsCarson/weights.sol`
 
 ## Architecture
 

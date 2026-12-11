@@ -7,7 +7,7 @@ export const FOREVER_MAGNET_URL = "https://forevermagnet.sol.site";
 export const IQLABS_URL = "https://iqlabs.dev";
 export const ONCHAIN_SOURCE_URL =
   "https://git.iqlabs.dev/Axo6KLwdT9ecCMMT3DMQTh67xxoiGdpusJwZdVoGJGLW/weights.sol.site";
-export const GITHUB_SOURCE_URL = "https://github.com/NubsCarson/weights-sol";
+export const GITHUB_SOURCE_URL = "https://github.com/NubsCarson/weights.sol";
 export const DEFAULT_GATEWAY = "https://gateway.solanainternet.com";
 export const FALLBACK_GATEWAY = "https://gateway.iqlabs.dev";
 export const BOARD_PDA = "H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4";
