@@ -45,19 +45,6 @@ type AsrPipeline = (
 let kokoroPromise: Promise<{ tts: KokoroInstance; backend: "webgpu" | "wasm" }> | null = null;
 let whisperPromise: Promise<AsrPipeline> | null = null;
 
-async function hasWebGpu(): Promise<boolean> {
-  try {
-    const nav = globalThis.navigator as Navigator & {
-      gpu?: { requestAdapter?: () => Promise<unknown | null> };
-    };
-    if (!nav?.gpu?.requestAdapter) return false;
-    const adapter = await nav.gpu.requestAdapter();
-    return Boolean(adapter);
-  } catch {
-    return false;
-  }
-}
-
 function installLocalFetchProxy(origin: string) {
   if (origin) {
     modelOrigin = origin.replace(/\/+$/, "");
@@ -99,32 +86,7 @@ async function getKokoro(): Promise<{ tts: KokoroInstance; backend: "webgpu" | "
   if (!kokoroPromise) {
     kokoroPromise = (async () => {
       const kokoroMod = await import("kokoro-js");
-      const gpuAvailable = await hasWebGpu();
-
-      if (gpuAvailable) {
-        try {
-          postProgress("tts", "Loading Kokoro-82M (WebGPU fp16)...", 10);
-          const tts = await kokoroMod.KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
-            dtype: "fp16",
-            device: "webgpu",
-            progress_callback: (info: { status?: string; progress?: number; file?: string }) => {
-              if (typeof info?.progress === "number") {
-                postProgress(
-                  "tts",
-                  `Loading Kokoro-82M WebGPU (${info.file ? info.file.split("/").pop() : "weights"})...`,
-                  info.progress,
-                );
-              }
-            },
-          });
-          postProgress("tts", "Kokoro-82M WebGPU ready", 100);
-          return { tts: tts as unknown as KokoroInstance, backend: "webgpu" as const };
-        } catch {
-          // Fall back cleanly to universal q8 WASM
-        }
-      }
-
-      postProgress("tts", "Loading Kokoro-82M (88 MiB WASM)...", 10);
+      postProgress("tts", "Loading Kokoro-82M q8 (88 MiB local WASM)...", 10);
       const tts = await kokoroMod.KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
         dtype: "q8",
         device: "wasm",
@@ -132,13 +94,13 @@ async function getKokoro(): Promise<{ tts: KokoroInstance; backend: "webgpu" | "
           if (typeof info?.progress === "number") {
             postProgress(
               "tts",
-              `Loading Kokoro-82M (${info.file ? info.file.split("/").pop() : "weights"})...`,
+              `Loading Kokoro-82M q8 (${info.file ? info.file.split("/").pop() : "weights"})...`,
               info.progress,
             );
           }
         },
       });
-      postProgress("tts", "Kokoro-82M WASM ready", 100);
+      postProgress("tts", "Kokoro-82M q8 ready", 100);
       return { tts: tts as unknown as KokoroInstance, backend: "wasm" as const };
     })().catch((error) => {
       kokoroPromise = null;
