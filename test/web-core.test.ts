@@ -32,6 +32,7 @@ import {
   finalizeAssistantOutput,
   parseThinkOutput,
 } from "../src/thinking.ts";
+import { cleanTextForVoice } from "../src/voice-engine.ts";
 
 const SAMPLE_SIG =
   "5x8M2nQ7rT9wK3vL4pJ6hG8fD2sA1zX9cV7bN6mK4jH3gF2dS1aP9oH8uY7tR6eW5qZ4xC3vB2nM1kL8jH7g";
@@ -261,5 +262,14 @@ describe("weights.sol core logic", () => {
     expect(prompt).toContain("File: big.txt");
     expect(prompt).toContain("truncated to fit 1024-token context window");
     expect(prompt).toContain("Summarize this file.");
+  });
+
+  it("cleans markdown and code blocks for natural spoken TTS", () => {
+    const cleaned = cleanTextForVoice(
+      "## Hello\n\nCheck **Solana** (`SOL`) and [weights.sol](https://weights.sol.site).\n```ts\nconsole.log(1);\n```",
+    );
+    expect(cleaned).toBe(
+      "Hello Check Solana (SOL) and weights.sol. I put the code in your chat.",
+    );
   });
 });

@@ -9,6 +9,7 @@ import {
 import {
   ArrowUpIcon,
   ArrowUpRightIcon,
+  AudioLinesIcon,
   ChevronDownIcon,
   CloseIcon,
   CodeIcon,
@@ -31,6 +32,7 @@ import { ModelPopover } from "./components/ModelPopover.tsx";
 import { OomModal } from "./components/OomModal.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
+import { VoiceModal, type VoiceTurnResult } from "./components/VoiceModal.tsx";
 import {
   BOARD_PDA,
   FOREVER_MAGNET_URL,
@@ -63,6 +65,9 @@ import { BrowserWeightEngine, type LoadProgressEvent } from "./wllama-engine.ts"
 
 const SYSTEM_PROMPT =
   "You are a helpful, clear, and concise AI assistant running locally in the user's browser.";
+
+const VOICE_SYSTEM_PROMPT =
+  "You are a helpful, natural AI voice assistant running locally in the user's browser. Reply clearly in 1 to 3 short spoken sentences with no markdown, code blocks, or bullet lists.";
 
 const STARTER_CHIPS = [
   {
@@ -158,6 +163,7 @@ export function App() {
 
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [boardModels, setBoardModels] = useState<readonly ModelEntry[]>([]);
   const [boardStatus, setBoardStatus] = useState("Checking Forever Magnet board...");
   const [syncingBoard, setSyncingBoard] = useState(false);
@@ -526,6 +532,129 @@ export function App() {
     abortLoadRef.current?.abort();
     setLoadingModelId(null);
     setLoadProgress(null);
+  }
+
+  async function handleRunVoiceTurn(
+    spokenText: string,
+    signal: AbortSignal,
+  ): Promise<VoiceTurnResult | null> {
+    const text = spokenText.trim();
+    if (!text) return null;
+
+    setRuntimeError(null);
+
+    let targetModel = loadedModel;
+    if (!targetModel || !engineRef.current?.isLoaded()) {
+      const ok = await performLoadModel(selectedModel);
+      if (!ok || signal.aborted) return null;
+      targetModel = selectedModel;
+    }
+
+    const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: `u-${now}`,
+      role: "user",
+      content: text,
+      createdAt: now,
+    };
+    const assistantId = `a-${now + 1}`;
+    const modelName = getModelShortName(targetModel);
+    const placeholder: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      thinking: "",
+      isThinkingOpen: false,
+      isStreaming: true,
+      createdAt: now + 1,
+      modelName,
+    };
+
+    const historyBefore = compactChatHistory(
+      activeChat.messages,
+      settings.contextSize,
+      text.length,
+    );
+
+    commitActiveThread((prev) => ({
+      ...prev,
+      title: prev.messages.length === 0 ? deriveChatTitle(text) : prev.title,
+      modelId: targetModel.id,
+      updatedAt: now,
+      messages: [...prev.messages, userMsg, placeholder],
+    }));
+
+    setGenerating(true);
+    setLiveTokPerSec(0);
+
+    try {
+      const result = await engineRef.current!.generateReply({
+        messages: [
+          { role: "system", content: VOICE_SYSTEM_PROMPT },
+          ...historyBefore.map((m) => ({ role: m.role, content: m.content })),
+          { role: "user", content: text },
+        ],
+        enableThinking: false,
+        maxTokens: Math.min(settings.maxTokens, 220),
+        temperature: settings.temperature,
+        abortSignal: signal,
+        onToken: (update) => {
+          setLiveTokPerSec(update.liveTokPerSec);
+          commitActiveThread((prev) => ({
+            ...prev,
+            updatedAt: Date.now(),
+            messages: prev.messages.map((item) =>
+              item.id === assistantId
+                ? {
+                    ...item,
+                    content: update.text,
+                    isStreaming: true,
+                  }
+                : item,
+            ),
+          }));
+        },
+      });
+
+      const finalText =
+        result.text.trim() ||
+        (result.aborted ? "(Stopped)" : "Sorry, I did not generate a reply.");
+
+      commitActiveThread((prev) => ({
+        ...prev,
+        updatedAt: Date.now(),
+        messages: prev.messages.map((item) =>
+          item.id === assistantId
+            ? {
+                ...item,
+                content: finalText,
+                isThinkingOpen: false,
+                isStreaming: false,
+                tokenCount: result.tokenCount,
+                tokensPerSecond: result.tokensPerSecond,
+              }
+            : item,
+        ),
+      }));
+      setLiveTokPerSec(result.tokensPerSecond);
+
+      if (result.aborted) return null;
+      return {
+        replyText: finalText,
+        tokensPerSecond: result.tokensPerSecond,
+        modelName,
+      };
+    } catch (error) {
+      if (!signal.aborted) {
+        commitActiveThread((prev) => ({
+          ...prev,
+          messages: prev.messages.filter((item) => item.id !== assistantId),
+        }));
+      }
+      throw error;
+    } finally {
+      setGenerating(false);
+    }
   }
 
   async function handleSendPrompt(overridePrompt?: string) {
@@ -1066,16 +1195,39 @@ export function App() {
                   >
                     <StopSquareIcon size={13} />
                   </button>
+                ) : canSend ? (
+                  <>
+                    <button
+                      type="button"
+                      className="composer-icon-btn"
+                      title="Voice mode (Voice A & B)"
+                      aria-label="Open voice mode"
+                      data-testid="btn-open-voice"
+                      onClick={() => setVoiceModalOpen(true)}
+                    >
+                      <AudioLinesIcon size={16} />
+                    </button>
+                    <button
+                      type="submit"
+                      className="send-btn"
+                      disabled={Boolean(loadingModelId)}
+                      title="Send message"
+                      aria-label="Send message"
+                    >
+                      <ArrowUpIcon size={17} />
+                    </button>
+                  </>
                 ) : (
                   <button
-                    type="submit"
-                    className="send-btn"
-                    data-empty={!canSend ? "true" : "false"}
-                    disabled={!canSend || Boolean(loadingModelId)}
-                    title="Send message"
-                    aria-label="Send message"
+                    type="button"
+                    className="send-btn voice-primary-btn"
+                    disabled={Boolean(loadingModelId)}
+                    title="Voice mode (Voice A & B)"
+                    aria-label="Open voice mode"
+                    data-testid="btn-open-voice"
+                    onClick={() => setVoiceModalOpen(true)}
                   >
-                    <ArrowUpIcon size={17} />
+                    <AudioLinesIcon size={17} />
                   </button>
                 )}
               </div>
@@ -1128,6 +1280,14 @@ export function App() {
         chat={pendingDeleteChat}
         onCancel={() => setPendingDeleteChat(null)}
         onConfirm={(chat) => handleConfirmDeleteChat(chat.id)}
+      />
+
+      <VoiceModal
+        open={voiceModalOpen}
+        activeModelName={activePickerLabel}
+        isModelLoaded={Boolean(loadedModel)}
+        onClose={() => setVoiceModalOpen(false)}
+        onRunVoiceTurn={handleRunVoiceTurn}
       />
 
       <SettingsModal
