@@ -6,8 +6,7 @@ import { fileURLToPath } from "node:url";
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const distDir = path.join(rootDir, "dist");
 const localModelsDir =
-  process.env.LOCAL_MODELS_DIR ||
-  "/Users/nubs/.gemini/antigravity/scratch/forever-magnet-drops";
+  process.env.LOCAL_MODELS_DIR || path.join(rootDir, "local-models");
 const host = process.env.PREVIEW_HOST || "127.0.0.1";
 const port = Number(process.env.PREVIEW_PORT || 4173);
 
