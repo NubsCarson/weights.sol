@@ -36,6 +36,11 @@ export function formatBytes(bytes: number): string {
   return `${mib.toFixed(1)} MiB`;
 }
 
+export function getModelShortName(model: ModelEntry): string {
+  if (model.shortName) return model.shortName;
+  return model.displayName.replace(/\s*\([^)]*\)\s*$/, "").trim() || model.displayName;
+}
+
 export function isLoopbackHost(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 }
@@ -110,9 +115,10 @@ export function parseForeverMagnetGgufManifest(
   if (typeof record.name !== "string" || !record.name.toLowerCase().endsWith(".gguf")) {
     return null;
   }
-  const bytes = typeof record.bytes === "number" && Number.isSafeInteger(record.bytes) && record.bytes > 0
-    ? record.bytes
-    : 0;
+  const bytes =
+    typeof record.bytes === "number" && Number.isSafeInteger(record.bytes) && record.bytes > 0
+      ? record.bytes
+      : 0;
   const sha256 = isValidSha256(record.sha256) ? record.sha256.toLowerCase() : "";
   const sourceSig = isValidSignature(record.sourceSig) ? record.sourceSig.trim() : manifestSig;
   const infoHash =
@@ -130,6 +136,7 @@ export function parseForeverMagnetGgufManifest(
     id: curated?.id ?? `chain-${manifestSig.slice(0, 12)}`,
     name: record.name,
     displayName: curated?.displayName ?? record.name.replace(/\.gguf$/i, ""),
+    shortName: curated?.shortName ?? record.name.replace(/\.gguf$/i, ""),
     family: curated?.family ?? inferModelFamily(record.name),
     quantization: curated?.quantization ?? inferQuantization(record.name),
     bytes: bytes || curated?.bytes || 0,
@@ -144,6 +151,94 @@ export function parseForeverMagnetGgufManifest(
     manifestSig,
     infoHash,
     localPath: curated?.localPath,
+  };
+}
+
+function tryParseJsonString(value: unknown): unknown | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const decoded = decodeBase64Utf8(trimmed);
+    if (decoded.trim().startsWith("{")) {
+      return JSON.parse(decoded);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function extractBoardRows(payload: unknown): {
+  models: ModelEntry[];
+  pendingSignatures: string[];
+  totalCount: number;
+} | null {
+  let rows: unknown[] | null = null;
+  if (Array.isArray(payload)) {
+    rows = payload;
+  } else if (payload && typeof payload === "object") {
+    const obj = payload as { rows?: unknown; items?: unknown; data?: unknown };
+    if (Array.isArray(obj.rows)) rows = obj.rows;
+    else if (Array.isArray(obj.items)) rows = obj.items;
+    else if (Array.isArray(obj.data)) rows = obj.data;
+  }
+  if (!rows) return null;
+
+  const models: ModelEntry[] = [];
+  const pendingSignatures: string[] = [];
+
+  for (const row of rows) {
+    if (typeof row === "string") {
+      if (isValidSignature(row)) {
+        pendingSignatures.push(row.trim());
+      }
+      continue;
+    }
+    if (!row || typeof row !== "object") continue;
+    const rec = row as Record<string, unknown>;
+    const rowSig =
+      (isValidSignature(rec.signature) && rec.signature.trim()) ||
+      (isValidSignature(rec.sig) && rec.sig.trim()) ||
+      (isValidSignature(rec.txid) && rec.txid.trim()) ||
+      (isValidSignature(rec.manifestSig) && rec.manifestSig.trim()) ||
+      (isValidSignature(rec.sourceSig) && rec.sourceSig.trim()) ||
+      "";
+
+    const candidatePayload =
+      (typeof rec.name === "string" ? rec : null) ??
+      (rec.json && typeof rec.json === "object" ? rec.json : null) ??
+      (rec.payload && typeof rec.payload === "object" ? rec.payload : null) ??
+      (rec.value && typeof rec.value === "object" ? rec.value : null) ??
+      tryParseJsonString(rec.data) ??
+      tryParseJsonString(rec.payload) ??
+      tryParseJsonString(rec.value) ??
+      tryParseJsonString(rec.content);
+
+    if (candidatePayload && rowSig) {
+      const parsed = parseForeverMagnetGgufManifest(rowSig, candidatePayload);
+      if (parsed) {
+        models.push(parsed);
+        continue;
+      }
+    }
+
+    if (rowSig) {
+      pendingSignatures.push(rowSig);
+    }
+  }
+
+  return {
+    models,
+    pendingSignatures,
+    totalCount: rows.length,
   };
 }
 
@@ -162,26 +257,60 @@ async function fetchJsonWithTimeout(
   return response.json();
 }
 
-async function fetchBoardIndex(
+async function fetchBoardSource(
   gateways: readonly string[],
   boardPda: string,
   signal?: AbortSignal,
-): Promise<{ gateway: string; signatures: string[] } | null> {
+): Promise<{
+  gateway: string;
+  models: ModelEntry[];
+  signatures: string[];
+  totalCount: number;
+} | null> {
   for (const rawGateway of gateways) {
     const gateway = rawGateway.replace(/\/+$/, "");
+
+    // Primary endpoint: /table/<boardPda>/rows
     try {
-      const payload = await fetchJsonWithTimeout(
+      const rowsPayload = await fetchJsonWithTimeout(
+        `${gateway}/table/${encodeURIComponent(boardPda)}/rows`,
+        4_500,
+        signal,
+      );
+      const extracted = extractBoardRows(rowsPayload);
+      if (extracted) {
+        return {
+          gateway,
+          models: extracted.models,
+          signatures: extracted.pendingSignatures,
+          totalCount: extracted.totalCount,
+        };
+      }
+    } catch {
+      if (signal?.aborted) throw signal.reason;
+    }
+
+    // Fallback endpoint: /table/<boardPda>/index
+    try {
+      const indexPayload = await fetchJsonWithTimeout(
         `${gateway}/table/${encodeURIComponent(boardPda)}/index`,
-        5_000,
+        4_500,
         signal,
       );
       if (
-        payload &&
-        typeof payload === "object" &&
-        Array.isArray((payload as { signatures?: unknown }).signatures)
+        indexPayload &&
+        typeof indexPayload === "object" &&
+        Array.isArray((indexPayload as { signatures?: unknown }).signatures)
       ) {
-        const signatures = ((payload as { signatures: unknown[] }).signatures).filter(isValidSignature);
-        return { gateway, signatures };
+        const signatures = (indexPayload as { signatures: unknown[] }).signatures.filter(
+          isValidSignature,
+        );
+        return {
+          gateway,
+          models: [],
+          signatures,
+          totalCount: signatures.length,
+        };
       }
     } catch {
       if (signal?.aborted) throw signal.reason;
@@ -198,7 +327,7 @@ async function fetchManifestPayload(
   try {
     const dataObj = await fetchJsonWithTimeout(
       `${gateway}/data/${encodeURIComponent(signature)}`,
-      4_500,
+      4_000,
       signal,
     );
     if (
@@ -216,7 +345,7 @@ async function fetchManifestPayload(
   try {
     const direct = await fetchJsonWithTimeout(
       `${gateway}/view/${encodeURIComponent(signature)}`,
-      4_500,
+      4_000,
       signal,
     );
     return direct;
@@ -237,25 +366,27 @@ export async function syncForeverMagnetBoard(options?: {
   const limit = options?.limit ?? 30;
   const signal = options?.signal;
 
-  const indexResult = await fetchBoardIndex(gateways, boardPda, signal);
-  if (!indexResult) {
+  const boardResult = await fetchBoardSource(gateways, boardPda, signal);
+  if (!boardResult) {
     return {
       models: [],
       gatewayUsed: gateways[0] ?? DEFAULT_GATEWAY,
       totalSignatures: 0,
-      error: "Could not reach IQ gateway board index. Showing verified catalog.",
+      error: "Board sync offline. Verified catalog ready.",
     };
   }
 
-  const targets = indexResult.signatures.slice(0, limit);
-  const discovered: ModelEntry[] = [];
-  const seenSigs = new Set<string>();
+  const discovered: ModelEntry[] = [...boardResult.models];
+  const seenSigs = new Set<string>(
+    discovered.map((m) => m.manifestSig).filter((s): s is string => Boolean(s)),
+  );
+  const targets = boardResult.signatures.slice(0, limit);
 
   await Promise.all(
     targets.map(async (sig) => {
       if (seenSigs.has(sig)) return;
       seenSigs.add(sig);
-      const manifest = await fetchManifestPayload(indexResult.gateway, sig, signal);
+      const manifest = await fetchManifestPayload(boardResult.gateway, sig, signal);
       const parsed = parseForeverMagnetGgufManifest(sig, manifest);
       if (parsed) {
         discovered.push(parsed);
@@ -265,8 +396,8 @@ export async function syncForeverMagnetBoard(options?: {
 
   return {
     models: discovered,
-    gatewayUsed: indexResult.gateway,
-    totalSignatures: indexResult.signatures.length,
+    gatewayUsed: boardResult.gateway,
+    totalSignatures: boardResult.totalCount,
   };
 }
 
@@ -310,14 +441,15 @@ export function parseDeepLinkModel(
     return {
       id: `direct-${sig.slice(0, 12)}`,
       name: `${sig.slice(0, 10)}.gguf`,
-      displayName: `On-Chain Model (${sig.slice(0, 8)}...${sig.slice(-6)})`,
+      displayName: `On-Chain (${sig.slice(0, 8)}...${sig.slice(-6)})`,
+      shortName: `Sig ${sig.slice(0, 6)}...`,
       family: "Direct Solana Signature",
       quantization: "GGUF",
       bytes: 0,
       sha256: "",
       verified: false,
       origin: "direct",
-      summary: "Deep-linked directly via ?sig= query parameter from Forever Magnet or IQ Gateway.",
+      summary: "Loaded via ?sig= query parameter from Forever Magnet or IQ Gateway.",
       sourceSig: sig,
       manifestSig: sig,
     };
@@ -331,6 +463,7 @@ export function parseDeepLinkModel(
       id: `local-${localName}`,
       name: localName,
       displayName: localName.replace(/\.gguf$/i, ""),
+      shortName: localName.replace(/\.gguf$/i, ""),
       family: "Local Preview GGUF",
       quantization: inferQuantization(localName),
       bytes: 0,

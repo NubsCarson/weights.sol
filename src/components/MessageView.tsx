@@ -1,70 +1,354 @@
-import { useState } from "react";
-import { extractHtmlFences } from "../eliza.ts";
+import { useEffect, useState } from "react";
+import {
+  parseMarkdownBlocks,
+  tokenizeInlineMarkdown,
+  type MarkdownBlock,
+} from "../markdown.ts";
 import type { ChatMessage } from "../types.ts";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  FileTextIcon,
+  PlayIcon,
+  StopSquareIcon,
+  VolumeIcon,
+  WeightsMarkIcon,
+} from "./Icons.tsx";
 
 interface MessageViewProps {
   readonly message: ChatMessage;
 }
 
-export function MessageView({ message }: MessageViewProps) {
-  const htmlBlocks = message.role === "assistant" ? extractHtmlFences(message.content) : [];
-  const [openIndex, setOpenIndex] = useState<number | null>(null);
+function InlineText({ text }: { readonly text: string }) {
+  const lines = text.split("\n");
+  return (
+    <>
+      {lines.map((line, lineIdx) => {
+        const tokens = tokenizeInlineMarkdown(line);
+        return (
+          <span key={lineIdx}>
+            {lineIdx > 0 ? <br /> : null}
+            {tokens.map((token, idx) => {
+              if (token.type === "bold") {
+                return <strong key={idx}>{token.value}</strong>;
+              }
+              if (token.type === "italic") {
+                return <em key={idx}>{token.value}</em>;
+              }
+              if (token.type === "code") {
+                return (
+                  <code key={idx} className="inline-code">
+                    {token.value}
+                  </code>
+                );
+              }
+              if (token.type === "link") {
+                return (
+                  <a
+                    key={idx}
+                    href={token.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="prose-link"
+                  >
+                    {token.label}
+                  </a>
+                );
+              }
+              return <span key={idx}>{token.value}</span>;
+            })}
+          </span>
+        );
+      })}
+    </>
+  );
+}
 
-  const label =
-    message.role === "user"
-      ? "You"
-      : message.characterName
-        ? `${message.characterName} (ElizaOS)`
-        : message.modelName || "Assistant";
+function CodeBlock({
+  lang,
+  code,
+}: {
+  readonly lang: string;
+  readonly code: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  const isHtml = lang === "html" || lang === "htm";
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  }
 
   return (
-    <article className={`msg ${message.role === "user" ? "msg-user" : "msg-assistant"}`}>
-      <div className="msg-header">
-        <span className="msg-role">{label}</span>
-        {message.tokensPerSecond ? (
-          <span className="runtime-metrics">
-            {message.tokenCount ?? 0} tok | {message.tokensPerSecond.toFixed(1)} tok/s
-          </span>
-        ) : null}
-      </div>
-      <p className="msg-body">{message.content}</p>
-      {htmlBlocks.length > 0 ? (
-        <div className="model-actions">
-          {htmlBlocks.map((_, index) => {
-            const isOpen = openIndex === index;
-            return (
-              <button
-                key={index}
-                type="button"
-                className="btn btn-small"
-                onClick={() => setOpenIndex(isOpen ? null : index)}
-              >
-                {isOpen ? "Hide Preview" : `Run Preview${htmlBlocks.length > 1 ? ` #${index + 1}` : ""}`}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
-      {openIndex !== null && htmlBlocks[openIndex] ? (
-        <div className="preview-box">
-          <div className="preview-bar">
-            <span>Sandboxed Preview (sandbox="allow-scripts", origin isolated)</span>
+    <div className="code-block">
+      <div className="code-block-header">
+        <span className="code-block-lang">{lang || "code"}</span>
+        <div className="code-block-actions">
+          {isHtml ? (
             <button
               type="button"
-              className="btn btn-small"
-              onClick={() => setOpenIndex(null)}
+              className="code-action-btn"
+              onClick={() => setShowPreview((prev) => !prev)}
+            >
+              <PlayIcon size={12} />
+              <span>{showPreview ? "Hide preview" : "Preview"}</span>
+            </button>
+          ) : null}
+          <button type="button" className="code-action-btn" onClick={() => void handleCopy()}>
+            {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+        </div>
+      </div>
+      <pre className="code-block-pre">
+        <code>{code}</code>
+      </pre>
+      {isHtml && showPreview ? (
+        <div className="preview-box">
+          <div className="preview-bar">
+            <span>Sandboxed HTML preview</span>
+            <button
+              type="button"
+              className="code-action-btn"
+              onClick={() => setShowPreview(false)}
             >
               Close
             </button>
           </div>
           <iframe
             className="preview-frame"
-            title={`HTML preview ${openIndex + 1}`}
+            title="Sandboxed HTML preview"
             sandbox="allow-scripts"
-            srcDoc={htmlBlocks[openIndex]}
+            srcDoc={code}
           />
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function MarkdownContent({ content }: { readonly content: string }) {
+  const blocks: MarkdownBlock[] = parseMarkdownBlocks(content);
+  return (
+    <div className="assistant-prose">
+      {blocks.map((block, index) => {
+        if (block.type === "heading") {
+          if (block.level === 1) {
+            return (
+              <h2 key={index} className="prose-h1">
+                <InlineText text={block.text} />
+              </h2>
+            );
+          }
+          if (block.level === 2) {
+            return (
+              <h3 key={index} className="prose-h2">
+                <InlineText text={block.text} />
+              </h3>
+            );
+          }
+          return (
+            <h4 key={index} className="prose-h3">
+              <InlineText text={block.text} />
+            </h4>
+          );
+        }
+        if (block.type === "code") {
+          return <CodeBlock key={index} lang={block.lang} code={block.code} />;
+        }
+        if (block.type === "blockquote") {
+          return (
+            <blockquote key={index} className="prose-quote">
+              <InlineText text={block.text} />
+            </blockquote>
+          );
+        }
+        if (block.type === "list") {
+          if (block.ordered) {
+            return (
+              <ol key={index} className="prose-list">
+                {block.items.map((item, idx) => (
+                  <li key={idx}>
+                    <InlineText text={item} />
+                  </li>
+                ))}
+              </ol>
+            );
+          }
+          return (
+            <ul key={index} className="prose-list">
+              {block.items.map((item, idx) => (
+                <li key={idx}>
+                  <InlineText text={item} />
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        return (
+          <p key={index}>
+            <InlineText text={block.text} />
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+function stripMarkdownForSpeech(input: string): string {
+  return input
+    .replace(/```[\s\S]*?```/g, " code block ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function MessageView({ message }: MessageViewProps) {
+  const [copiedMessage, setCopiedMessage] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+
+  const canSpeak =
+    typeof window !== "undefined" &&
+    "speechSynthesis" in window &&
+    typeof SpeechSynthesisUtterance !== "undefined";
+
+  useEffect(() => {
+    return () => {
+      if (speaking && canSpeak) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, [speaking, canSpeak]);
+
+  async function handleCopyMessage() {
+    try {
+      await navigator.clipboard.writeText(message.content);
+      setCopiedMessage(true);
+      window.setTimeout(() => setCopiedMessage(false), 1500);
+    } catch {
+      setCopiedMessage(false);
+    }
+  }
+
+  function handleToggleSpeak() {
+    if (!canSpeak) return;
+    if (speaking) {
+      window.speechSynthesis.cancel();
+      setSpeaking(false);
+      return;
+    }
+    const cleanText = stripMarkdownForSpeech(message.content);
+    if (!cleanText) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+    setSpeaking(true);
+    window.speechSynthesis.speak(utterance);
+  }
+
+  if (message.role === "user") {
+    return (
+      <article className="msg-user-row" data-role="user">
+        {message.attachmentNames && message.attachmentNames.length > 0 ? (
+          <div className="msg-user-files">
+            {message.attachmentNames.map((name) => (
+              <span key={name} className="msg-file-pill">
+                <FileTextIcon size={12} />
+                <span>{name}</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        <div className="msg-user-bubble">{message.content}</div>
+      </article>
+    );
+  }
+
+  const hasThinking = Boolean(message.thinking && message.thinking.trim().length > 0);
+  const isWaitingForFirstToken =
+    Boolean(message.isStreaming) && !message.content.trim() && !hasThinking;
+
+  const thoughtLabel = message.isThinkingOpen
+    ? "Thinking..."
+    : message.thinkingTokenCount && message.thinkingTokenCount > 0
+      ? `Thought for ${message.thinkingTokenCount} tokens`
+      : "Thought";
+
+  return (
+    <article className="msg-assistant-row" data-role="assistant">
+      <div className="msg-assistant-layout">
+        <div className="assistant-avatar" aria-hidden="true">
+          <WeightsMarkIcon size={16} />
+        </div>
+        <div className="msg-assistant-body">
+          {hasThinking ? (
+            <details className="thought-details" open={Boolean(message.isThinkingOpen)}>
+              <summary className="thought-summary">
+                {message.isThinkingOpen ? (
+                  <span className="thinking-orb" aria-hidden="true" />
+                ) : (
+                  <ChevronRightIcon size={14} className="thought-chevron" />
+                )}
+                <span>{thoughtLabel}</span>
+              </summary>
+              <div className="thought-body">{message.thinking}</div>
+            </details>
+          ) : null}
+
+          {isWaitingForFirstToken ? (
+            <div className="thinking-indicator" aria-live="polite">
+              <span className="thinking-orb" aria-hidden="true" />
+              <span>Thinking...</span>
+            </div>
+          ) : message.content ? (
+            <MarkdownContent content={message.content} />
+          ) : null}
+
+          {!message.isStreaming && message.content ? (
+            <div className="msg-assistant-footer">
+              <button
+                type="button"
+                className="msg-icon-btn"
+                title="Copy response"
+                aria-label="Copy response"
+                onClick={() => void handleCopyMessage()}
+              >
+                {copiedMessage ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+              </button>
+              {canSpeak ? (
+                <button
+                  type="button"
+                  className="msg-icon-btn"
+                  data-active={speaking ? "true" : "false"}
+                  title={speaking ? "Stop reading aloud" : "Read aloud"}
+                  aria-label={speaking ? "Stop reading aloud" : "Read aloud"}
+                  onClick={handleToggleSpeak}
+                >
+                  {speaking ? <StopSquareIcon size={11} /> : <VolumeIcon size={14} />}
+                </button>
+              ) : null}
+              {message.tokensPerSecond ? (
+                <span className="msg-meta" data-testid="msg-metrics">
+                  {message.modelName ? `${message.modelName} · ` : ""}
+                  {message.tokensPerSecond.toFixed(1)} tok/s
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </div>
     </article>
   );
 }

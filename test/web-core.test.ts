@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
+import {
+  buildPromptWithAttachments,
+  isAcceptedTextFilename,
+} from "../src/attachments.ts";
+import {
+  createChatThread,
+  deleteChatThread,
+  deriveChatTitle,
+  renameChatThread,
+  upsertChatThread,
+} from "../src/chat-storage.ts";
 import { VERIFIED_MODELS } from "../src/config.ts";
 import {
-  buildCharacterSystemPrompt,
-  DEFAULT_ELIZA_CHARACTER,
-  extractHtmlFences,
-  parseElizaCharacterJson,
-} from "../src/eliza.ts";
-import {
+  extractBoardRows,
   formatBytes,
   getDeviceCompatibility,
   mergeCatalogWithBoard,
@@ -14,7 +20,18 @@ import {
   parseForeverMagnetGgufManifest,
 } from "../src/forever-magnet.ts";
 import { isGgufMagic, parseContentRangeTotal } from "../src/gguf-verify.ts";
-import { buildCurlLlamaSnippet, buildElizaPluginSnippet } from "../src/snippets.ts";
+import {
+  extractHtmlFences,
+  parseMarkdownBlocks,
+  tokenizeInlineMarkdown,
+} from "../src/markdown.ts";
+import { buildCurlLlamaSnippet } from "../src/snippets.ts";
+import { DEFAULT_SETTINGS, normalizeSettings, sanitizeHttpUrl } from "../src/settings.ts";
+import {
+  estimateTokenCount,
+  finalizeAssistantOutput,
+  parseThinkOutput,
+} from "../src/thinking.ts";
 
 const SAMPLE_SIG =
   "5x8M2nQ7rT9wK3vL4pJ6hG8fD2sA1zX9cV7bN6mK4jH3gF2dS1aP9oH8uY7tR6eW5qZ4xC3vB2nM1kL8jH7g";
@@ -27,6 +44,7 @@ describe("weights.sol core logic", () => {
     expect(getDeviceCompatibility(350 * 1024 * 1024)).toBe("phone-desktop");
     expect(getDeviceCompatibility(396_705_472)).toBe("desktop-recommended");
     expect(formatBytes(229_309_376)).toBe("218.7 MiB");
+    expect(formatBytes(1_280_835_840)).toBe("1.19 GiB");
   });
 
   it("parses Forever Magnet v7 .gguf manifests and ignores non-gguf entries", () => {
@@ -53,6 +71,31 @@ describe("weights.sol core logic", () => {
     expect(parsed?.verified).toBe(false);
     expect(parsed?.sourceSig).toBe(SAMPLE_SOURCE_SIG);
     expect(parsed?.infoHash).toBe("c".repeat(40));
+  });
+
+  it("extracts models and pending signatures from Forever Magnet /rows responses", () => {
+    const extracted = extractBoardRows({
+      rows: [
+        {
+          signature: SAMPLE_SIG,
+          payload: {
+            version: 7,
+            name: "Community-Board-Q4_K_M.gguf",
+            bytes: 190_000_000,
+            sha256: "d".repeat(64),
+            sourceSig: SAMPLE_SOURCE_SIG,
+          },
+        },
+        {
+          sig: SAMPLE_SOURCE_SIG,
+        },
+      ],
+    });
+    expect(extracted).not.toBeNull();
+    expect(extracted?.models).toHaveLength(1);
+    expect(extracted?.models[0].name).toBe("Community-Board-Q4_K_M.gguf");
+    expect(extracted?.pendingSignatures).toEqual([SAMPLE_SOURCE_SIG]);
+    expect(extracted?.totalCount).toBe(2);
   });
 
   it("binds live on-chain sourceSig onto verified curated models when sha256 matches", () => {
@@ -87,28 +130,136 @@ describe("weights.sol core logic", () => {
     expect(parseContentRangeTotal("bytes 0-3/*")).toBeNull();
   });
 
-  it("parses ElizaOS character.json, builds system prompt, and extracts html fences", () => {
-    const parsed = parseElizaCharacterJson(JSON.stringify(DEFAULT_ELIZA_CHARACTER));
-    const prompt = buildCharacterSystemPrompt(parsed);
-    expect(prompt).toContain("Character Name: Eliza");
-    expect(prompt).toContain("Style Guidelines:");
-    expect(prompt).toContain("Example Dialogue:");
+  it("parses <think> blocks, pre-opened templates, and structured reasoning cleanly", () => {
+    const inlineClosed = parseThinkOutput(
+      "<think>Check facts about Solana.</think>\nSolana is a fast Layer-1 blockchain.",
+    );
+    expect(inlineClosed.thinking).toBe("Check facts about Solana.");
+    expect(inlineClosed.answer).toBe("Solana is a fast Layer-1 blockchain.");
+    expect(inlineClosed.isThinkingOpen).toBe(false);
 
-    expect(() => parseElizaCharacterJson('{"bio":["missing name"]}')).toThrow(/name/i);
+    const streamingOpen = parseThinkOutput("<think>Reasoning still in progress");
+    expect(streamingOpen.thinking).toBe("Reasoning still in progress");
+    expect(streamingOpen.answer).toBe("");
+    expect(streamingOpen.isThinkingOpen).toBe(true);
 
-    const html = extractHtmlFences("Demo:\n```html\n<div>Hello Solana</div>\n```\nDone.");
-    expect(html).toEqual(["<div>Hello Solana</div>"]);
+    const preOpened = parseThinkOutput("Step 1: define Solana.</think>\nSolana is a high-throughput blockchain.");
+    expect(preOpened.thinking).toBe("Step 1: define Solana.");
+    expect(preOpened.answer).toBe("Solana is a high-throughput blockchain.");
+    expect(preOpened.isThinkingOpen).toBe(false);
+
+    const explicitOnly = parseThinkOutput("", "Only reasoning tokens arrived.");
+    expect(explicitOnly.thinking).toBe("Only reasoning tokens arrived.");
+    expect(explicitOnly.answer).toBe("");
+    expect(estimateTokenCount(explicitOnly.thinking)).toBeGreaterThan(0);
+
+    // Never return empty text if only thinking tokens were produced
+    const rescuedFast = finalizeAssistantOutput(explicitOnly, { enableThinking: false });
+    expect(rescuedFast.text).toBe("Only reasoning tokens arrived.");
+
+    const rescuedThinking = finalizeAssistantOutput(explicitOnly, { enableThinking: true });
+    expect(rescuedThinking.thinking).toBe("Only reasoning tokens arrived.");
+    expect(rescuedThinking.text.length).toBeGreaterThan(0);
   });
 
-  it("generates zero-HuggingFace curl/llama.cpp and ElizaOS plugin snippets", () => {
+  it("parses markdown blocks, inline formatting, and HTML fences safely", () => {
+    const sample = [
+      "## Summary",
+      "",
+      "Solana uses **Proof of History** and `BPF` programs.",
+      "",
+      "- Fast finality",
+      "- Low fees",
+      "",
+      "```html",
+      "<div>Hello Solana</div>",
+      "```",
+    ].join("\n");
+
+    const blocks = parseMarkdownBlocks(sample);
+    expect(blocks.map((b) => b.type)).toEqual(["heading", "paragraph", "list", "code"]);
+    expect(extractHtmlFences(sample)).toEqual(["<div>Hello Solana</div>"]);
+
+    const tokens = tokenizeInlineMarkdown("Visit [Solana](https://solana.com) and `code`");
+    expect(tokens.some((t) => t.type === "link" && t.href === "https://solana.com")).toBe(true);
+    expect(tokens.some((t) => t.type === "code" && t.value === "code")).toBe(true);
+  });
+
+  it("manages local chat threads (create, upsert, rename, delete)", () => {
+    const first = {
+      ...createChatThread("qwen3.5-2b-q4-k-m"),
+      title: deriveChatTitle("Explain Solana in 1 sentence."),
+      messages: [
+        {
+          id: "u1",
+          role: "user" as const,
+          content: "Explain Solana in 1 sentence.",
+          createdAt: 1,
+        },
+      ],
+    };
+
+    const list1 = upsertChatThread([], first);
+    expect(list1).toHaveLength(1);
+    expect(list1[0].title).toBe("Explain Solana in 1 sentence.");
+
+    const renamed = renameChatThread(list1, first.id, "Solana summary");
+    expect(renamed[0].title).toBe("Solana summary");
+
+    const deleted = deleteChatThread(renamed, first.id);
+    expect(deleted).toHaveLength(0);
+  });
+
+  it("generates zero-HuggingFace curl and llama.cpp snippets", () => {
     const curl = buildCurlLlamaSnippet(VERIFIED_MODELS[0]);
     expect(curl).toContain("shasum -a 256 -c -");
     expect(curl).toContain("llama-cli -m");
     expect(curl).not.toContain("huggingface");
+  });
 
-    const eliza = buildElizaPluginSnippet(VERIFIED_MODELS[0]);
-    expect(eliza).toContain("SOLANA_MODEL_SIG");
-    expect(eliza).toContain("SOLANA_MODEL_SHA256");
-    expect(eliza).toContain("solanaWeightsPlugin");
+  it("normalizes and sanitizes persisted gateway and Solana RPC settings", () => {
+    expect(sanitizeHttpUrl("https://custom.gateway.example/", DEFAULT_SETTINGS.primaryGateway)).toBe(
+      "https://custom.gateway.example",
+    );
+    expect(sanitizeHttpUrl("javascript:alert(1)", DEFAULT_SETTINGS.primaryGateway)).toBe(
+      DEFAULT_SETTINGS.primaryGateway,
+    );
+
+    const normalized = normalizeSettings({
+      primaryGateway: "https://my-gateway.sol.site/",
+      fallbackGateway: "bad-url",
+      solanaRpcUrl: "https://my-rpc.example.com/",
+      strictSha256: true,
+      temperature: 0.8,
+      contextSize: 4096,
+      maxTokens: 1024,
+    });
+    expect(normalized.primaryGateway).toBe("https://my-gateway.sol.site");
+    expect(normalized.fallbackGateway).toBe(DEFAULT_SETTINGS.fallbackGateway);
+    expect(normalized.solanaRpcUrl).toBe("https://my-rpc.example.com");
+    expect(normalized.strictSha256).toBe(true);
+    expect(normalized.temperature).toBe(0.8);
+    expect(normalized.contextSize).toBe(4096);
+    expect(normalized.maxTokens).toBe(1024);
+  });
+
+  it("gates Thinking support per model and clamps text/code attachments cleanly", () => {
+    const lfm = VERIFIED_MODELS.find((m) => m.id === "lfm2-350m-q4-k-m");
+    const qwen2b = VERIFIED_MODELS.find((m) => m.id === "qwen3.5-2b-q4-k-m");
+    expect(lfm?.supportsThinking).toBe(false);
+    expect(qwen2b?.supportsThinking).toBe(true);
+
+    expect(isAcceptedTextFilename("notes.md")).toBe(true);
+    expect(isAcceptedTextFilename("program.rs")).toBe(true);
+    expect(isAcceptedTextFilename("photo.png")).toBe(false);
+
+    const prompt = buildPromptWithAttachments(
+      "Summarize this file.",
+      [{ id: "1", name: "big.txt", size: 5000, content: "a".repeat(5000) }],
+      1024,
+    );
+    expect(prompt).toContain("File: big.txt");
+    expect(prompt).toContain("truncated to fit 1024-token context window");
+    expect(prompt).toContain("Summarize this file.");
   });
 });

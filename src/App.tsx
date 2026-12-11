@@ -1,55 +1,163 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CharacterPanel } from "./components/CharacterPanel.tsx";
-import { ElizaModal } from "./components/ElizaModal.tsx";
+import {
+  ACCEPTED_FILE_INPUT,
+  buildPromptWithAttachments,
+  isAcceptedTextFilename,
+  type TextAttachment,
+} from "./attachments.ts";
+import {
+  ArrowUpIcon,
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  CodeIcon,
+  CompassIcon,
+  FileTextIcon,
+  LightbulbIcon,
+  MicIcon,
+  MoonIcon,
+  PanelLeftIcon,
+  PlusIcon,
+  SparkleIcon,
+  SquarePenIcon,
+  StopSquareIcon,
+  SunIcon,
+  WeightsMarkIcon,
+} from "./components/Icons.tsx";
 import { MessageView } from "./components/MessageView.tsx";
-import { ModelCatalog } from "./components/ModelCatalog.tsx";
+import { ModelPopover } from "./components/ModelPopover.tsx";
+import { OomModal } from "./components/OomModal.tsx";
+import { SettingsModal } from "./components/SettingsModal.tsx";
+import { Sidebar } from "./components/Sidebar.tsx";
 import {
   BOARD_PDA,
-  BRAND_NAME,
-  DEFAULT_GATEWAY,
-  DEFAULT_N_CTX,
-  DEFAULT_N_THREADS,
-  FALLBACK_GATEWAY,
   FOREVER_MAGNET_URL,
+  IQLABS_URL,
+  MOBILE_SAFE_MAX_BYTES,
   SITE_DOMAIN,
   VERIFIED_MODELS,
 } from "./config.ts";
+import { loadSettings, saveSettings, type AppSettings } from "./settings.ts";
 import {
-  buildCharacterSystemPrompt,
-  DEFAULT_ELIZA_CHARACTER,
-  loadSavedCharacters,
-  loadSavedMessages,
-  PRESET_CHARACTERS,
-  saveCustomCharacters,
-  saveMessages,
-} from "./eliza.ts";
+  createChatThread,
+  deleteChatThread,
+  deriveChatTitle,
+  loadSavedChats,
+  renameChatThread,
+  saveChats,
+  upsertChatThread,
+} from "./chat-storage.ts";
 import {
   formatBytes,
+  getModelShortName,
   isLoopbackHost,
   mergeCatalogWithBoard,
   parseDeepLinkModel,
   resolveModelUrl,
   syncForeverMagnetBoard,
 } from "./forever-magnet.ts";
-import type { ChatMessage, ChatMode, ElizaCharacter, ModelEntry } from "./types.ts";
+import type { ChatMessage, ChatThread, ModelEntry, ThemeChoice } from "./types.ts";
 import { BrowserWeightEngine, type LoadProgressEvent } from "./wllama-engine.ts";
 
-const RAW_SYSTEM_PROMPT =
-  "You are a concise, accurate local AI assistant running directly in the browser on open-weight GGUF models.";
+const SYSTEM_PROMPT =
+  "You are a helpful, clear, and concise AI assistant running locally in the user's browser.";
+
+const STARTER_CHIPS = [
+  {
+    id: "solana",
+    label: "Explain Solana in 1 sentence",
+    prompt: "Explain Solana in 1 sentence.",
+    icon: "sparkle" as const,
+  },
+  {
+    id: "html",
+    label: "Build an HTML counter",
+    prompt: "Write a tiny self-contained HTML counter widget inside one ```html``` code block.",
+    icon: "code" as const,
+  },
+  {
+    id: "ideas",
+    label: "Weekend project ideas",
+    prompt: "Give me 3 fun weekend project ideas in concise bullet points.",
+    icon: "compass" as const,
+  },
+];
+
+function getInitialTheme(): ThemeChoice {
+  if (typeof localStorage === "undefined") return "system";
+  try {
+    const val = localStorage.getItem("color-scheme");
+    if (val === "dark" || val === "light") return val;
+  } catch {
+    // ignore storage errors
+  }
+  return "system";
+}
+
+function getEffectiveDark(theme: ThemeChoice): boolean {
+  if (theme === "dark") return true;
+  if (theme === "light") return false;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+  return false;
+}
+
+function isMobileViewport(): boolean {
+  return typeof window !== "undefined" && window.innerWidth <= 820;
+}
+
+interface SpeechRecognitionAlternativeLike {
+  readonly transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  readonly isFinal: boolean;
+  readonly [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  readonly results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionInstanceLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
 
 export function App() {
   const engineRef = useRef<BrowserWeightEngine | null>(null);
   const abortLoadRef = useRef<AbortController | null>(null);
   const abortGenRef = useRef<AbortController | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const isLocalPreview =
     typeof window !== "undefined" && isLoopbackHost(window.location.hostname);
 
-  const [gateway] = useState(DEFAULT_GATEWAY);
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [boardModels, setBoardModels] = useState<readonly ModelEntry[]>([]);
-  const [boardStatus, setBoardStatus] = useState(
-    `Syncing Forever Magnet board (${BOARD_PDA.slice(0, 8)}...)...`,
-  );
+  const [boardStatus, setBoardStatus] = useState("Checking Forever Magnet board...");
   const [syncingBoard, setSyncingBoard] = useState(false);
 
   const [directModel, setDirectModel] = useState<ModelEntry | null>(() =>
@@ -58,53 +166,82 @@ export function App() {
       : null,
   );
 
-  const [strictSha256, setStrictSha256] = useState(false);
-  const [activeModel, setActiveModel] = useState<ModelEntry | null>(null);
-  const [loadingModelId, setLoadingModelId] = useState<string | null>(null);
-  const [loadProgress, setLoadProgress] = useState<LoadProgressEvent | null>(null);
-  const [verifiedDigest, setVerifiedDigest] = useState<string | null>(null);
-  const [rangeVerified, setRangeVerified] = useState(false);
-  const [runtimeError, setRuntimeError] = useState<string | null>(null);
-
-  const [mode, setMode] = useState<ChatMode>("raw");
-  const [customCharacters, setCustomCharacters] = useState<ElizaCharacter[]>(() =>
-    loadSavedCharacters(),
-  );
-  const allCharacters = useMemo(() => {
-    const map = new Map<string, ElizaCharacter>();
-    for (const preset of PRESET_CHARACTERS) map.set(preset.name, preset);
-    for (const custom of customCharacters) map.set(custom.name, custom);
-    return Array.from(map.values());
-  }, [customCharacters]);
-  const [activeCharacterName, setActiveCharacterName] = useState(DEFAULT_ELIZA_CHARACTER.name);
-  const activeCharacter =
-    allCharacters.find((c) => c.name === activeCharacterName) ?? DEFAULT_ELIZA_CHARACTER;
-
-  const chatStorageKey = mode === "eliza" ? `eliza:${activeCharacter.name}` : "raw";
-  const [messages, setMessages] = useState<ChatMessage[]>(() => loadSavedMessages("raw"));
-  const [promptInput, setPromptInput] = useState("");
-  const [generating, setGenerating] = useState(false);
-  const [liveTokPerSec, setLiveTokPerSec] = useState<number>(0);
-  const [elizaModalModel, setElizaModalModel] = useState<ModelEntry | null>(null);
-
   const { verified, community } = useMemo(
     () => mergeCatalogWithBoard(VERIFIED_MODELS, boardModels),
     [boardModels],
   );
 
-  useEffect(() => {
-    setMessages(loadSavedMessages(chatStorageKey));
-  }, [chatStorageKey]);
+  const [selectedModelId, setSelectedModelId] = useState<string>(
+    () => directModel?.id ?? VERIFIED_MODELS[0].id,
+  );
+  const [loadedModelId, setLoadedModelId] = useState<string | null>(null);
+  const [loadingModelId, setLoadingModelId] = useState<string | null>(null);
+  const [loadProgress, setLoadProgress] = useState<LoadProgressEvent | null>(null);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [pendingOomModel, setPendingOomModel] = useState<ModelEntry | null>(null);
+
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobileViewport());
+  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [theme, setTheme] = useState<ThemeChoice>(getInitialTheme);
+  const [thinkingEnabled, setThinkingEnabled] = useState(false);
+
+  const [chats, setChats] = useState<ChatThread[]>(() => loadSavedChats());
+  const [activeChat, setActiveChat] = useState<ChatThread>(() => createChatThread());
+
+  const [promptInput, setPromptInput] = useState("");
+  const [attachments, setAttachments] = useState<TextAttachment[]>([]);
+  const [dictating, setDictating] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [liveTokPerSec, setLiveTokPerSec] = useState(0);
+
+  const speechCtor = useMemo(() => getSpeechRecognitionCtor(), []);
+  const speechBaseTextRef = useRef("");
+
+  const allModels = useMemo(() => {
+    const map = new Map<string, ModelEntry>();
+    if (directModel) map.set(directModel.id, directModel);
+    for (const model of verified) map.set(model.id, model);
+    for (const model of community) map.set(model.id, model);
+    return Array.from(map.values());
+  }, [directModel, verified, community]);
+
+  const selectedModel =
+    allModels.find((m) => m.id === selectedModelId) ?? verified[0];
+  const loadedModel = loadedModelId
+    ? allModels.find((m) => m.id === loadedModelId) ?? null
+    : null;
 
   useEffect(() => {
-    saveMessages(chatStorageKey, messages);
-  }, [chatStorageKey, messages]);
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) {
+      meta.setAttribute("content", theme === "system" ? "light dark" : theme);
+    }
+    try {
+      if (theme === "system") {
+        localStorage.removeItem("color-scheme");
+      } else {
+        localStorage.setItem("color-scheme", theme);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
-  async function runBoardSync() {
+  useEffect(() => {
+    saveChats(chats);
+  }, [chats]);
+
+  useEffect(() => {
+    saveSettings(settings);
+  }, [settings]);
+
+  async function runBoardSync(overrideSettings?: AppSettings) {
+    const active = overrideSettings ?? settings;
     setSyncingBoard(true);
     try {
       const result = await syncForeverMagnetBoard({
-        gateways: [FALLBACK_GATEWAY, gateway],
+        gateways: [active.primaryGateway, active.fallbackGateway],
         boardPda: BOARD_PDA,
       });
       setBoardModels(result.models);
@@ -112,11 +249,11 @@ export function App() {
         setBoardStatus(result.error);
       } else {
         setBoardStatus(
-          `Synced ${result.totalSignatures} Forever Magnet board entries via ${new URL(result.gatewayUsed).host} (${result.models.length} .gguf).`,
+          `Synced ${result.totalSignatures} entries (${result.models.length} .gguf).`,
         );
       }
     } catch {
-      setBoardStatus("Board sync offline. Verified local/curated catalog remains ready.");
+      setBoardStatus("Board sync offline. Verified catalog ready.");
     } finally {
       setSyncingBoard(false);
     }
@@ -125,19 +262,38 @@ export function App() {
   useEffect(() => {
     void runBoardSync();
     return () => {
+      recognitionRef.current?.stop();
       abortLoadRef.current?.abort();
       abortGenRef.current?.abort();
       void engineRef.current?.unload();
     };
   }, []);
 
-  async function handleLoadModel(model: ModelEntry) {
-    const resolvedUrl = resolveModelUrl(model, gateway, isLocalPreview);
-    if (!resolvedUrl) {
-      setRuntimeError(
-        `No on-chain sourceSig or local preview path is bound for ${model.name} yet.`,
-      );
-      return;
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || activeChat.messages.length === 0) return;
+    el.scrollTop = el.scrollHeight;
+  }, [activeChat.messages]);
+
+  function commitActiveThread(updater: (prev: ChatThread) => ChatThread) {
+    setActiveChat((prev) => {
+      const next = updater(prev);
+      if (next.messages.length > 0) {
+        setChats((prevChats) => upsertChatThread(prevChats, next));
+      }
+      return next;
+    });
+  }
+
+  async function performLoadModel(model: ModelEntry): Promise<boolean> {
+    const primaryUrl = resolveModelUrl(model, settings.primaryGateway, isLocalPreview);
+    const fallbackUrl =
+      !isLocalPreview && settings.fallbackGateway !== settings.primaryGateway
+        ? resolveModelUrl(model, settings.fallbackGateway, false)
+        : null;
+    if (!primaryUrl) {
+      setRuntimeError(`No downloadable source is configured for ${getModelShortName(model)}.`);
+      return false;
     }
 
     abortLoadRef.current?.abort();
@@ -145,174 +301,361 @@ export function App() {
     abortLoadRef.current = controller;
 
     setRuntimeError(null);
+    setSelectedModelId(model.id);
     setLoadingModelId(model.id);
-    setVerifiedDigest(null);
-    setRangeVerified(false);
+    setLoadProgress({
+      phase: "probing",
+      loaded: 0,
+      total: model.bytes || 0,
+      message: `Loading ${getModelShortName(model)}...`,
+    });
 
     if (!engineRef.current) {
       engineRef.current = new BrowserWeightEngine();
     }
 
+    const candidateUrls = fallbackUrl && fallbackUrl !== primaryUrl
+      ? [primaryUrl, fallbackUrl]
+      : [primaryUrl];
+
+    let lastError: unknown = null;
     try {
-      const result = await engineRef.current.loadModel({
-        modelKey: model.id,
-        url: resolvedUrl,
-        expectedSha256: model.sha256,
-        strictSha256,
-        signal: controller.signal,
-        onProgress: (event) => setLoadProgress(event),
-      });
-      setActiveModel(model);
-      setVerifiedDigest(result.verifiedSha256);
-      setRangeVerified(result.rangeSupported);
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        setRuntimeError(
-          error instanceof Error ? error.message : "Failed to load GGUF model into wllama.",
-        );
+      for (const candidateUrl of candidateUrls) {
+        try {
+          await engineRef.current.loadModel({
+            modelKey: model.id,
+            url: candidateUrl,
+            expectedSha256: model.sha256,
+            strictSha256: settings.strictSha256,
+            nCtx: settings.contextSize,
+            signal: controller.signal,
+            onProgress: (event) => setLoadProgress(event),
+          });
+          setLoadedModelId(model.id);
+          setLoadProgress(null);
+          return true;
+        } catch (error) {
+          if (controller.signal.aborted) {
+            return false;
+          }
+          lastError = error;
+        }
       }
+      setRuntimeError(
+        lastError instanceof Error
+          ? lastError.message
+          : "Could not load model into browser memory.",
+      );
+      setLoadProgress(null);
+      return false;
     } finally {
-      setLoadingModelId(null);
+      setLoadingModelId((prev) => (prev === model.id ? null : prev));
     }
+  }
+
+  function requestLoadModel(model: ModelEntry, bypassOomCheck = false) {
+    if (!bypassOomCheck && isMobileViewport() && model.bytes > MOBILE_SAFE_MAX_BYTES) {
+      setPendingOomModel(model);
+      return;
+    }
+    void performLoadModel(model);
   }
 
   function handleSelectDirectSig(signature: string) {
     const entry: ModelEntry = {
       id: `direct-${signature.slice(0, 12)}`,
       name: `${signature.slice(0, 10)}.gguf`,
-      displayName: `On-Chain Model (${signature.slice(0, 8)}...${signature.slice(-6)})`,
+      displayName: `On-Chain (${signature.slice(0, 8)}...${signature.slice(-6)})`,
+      shortName: `Sig ${signature.slice(0, 6)}...`,
       family: "Direct Solana Signature",
       quantization: "GGUF",
       bytes: 0,
       sha256: "",
       verified: false,
       origin: "direct",
-      summary: "Loaded directly from Solana IQ Gateway signature.",
+      summary: "Loaded directly from Solana transaction signature.",
       sourceSig: signature,
       manifestSig: signature,
     };
     setDirectModel(entry);
+    setSelectedModelId(entry.id);
   }
 
-  function handleImportCharacter(character: ElizaCharacter) {
-    setCustomCharacters((prev) => {
-      const next = [...prev.filter((item) => item.name !== character.name), character];
-      saveCustomCharacters(next);
-      return next;
-    });
-    setActiveCharacterName(character.name);
+  function handleNewChat() {
+    recognitionRef.current?.stop();
+    setDictating(false);
+    abortGenRef.current?.abort();
+    setGenerating(false);
+    setRuntimeError(null);
+    setActiveChat(createChatThread(selectedModel.id));
+    setPromptInput("");
+    setAttachments([]);
+    if (isMobileViewport()) {
+      setSidebarOpen(false);
+    }
+    textareaRef.current?.focus();
   }
 
-  async function handleSendPrompt(overridePrompt?: string) {
-    const text = (overridePrompt ?? promptInput).trim();
-    if (!text || generating) return;
-    if (!activeModel || !engineRef.current?.isLoaded()) {
-      setRuntimeError("Load a model from the catalog on the left before sending a prompt.");
+  async function handleAttachFiles(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setRuntimeError(null);
+    const added: TextAttachment[] = [];
+    const rejected: string[] = [];
+
+    for (const file of Array.from(fileList)) {
+      if (!isAcceptedTextFilename(file.name)) {
+        rejected.push(file.name);
+        continue;
+      }
+      if (file.size > 512 * 1024) {
+        rejected.push(`${file.name} (>512 KiB)`);
+        continue;
+      }
+      try {
+        const content = await file.text();
+        added.push({
+          id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          size: file.size,
+          content,
+        });
+      } catch {
+        rejected.push(file.name);
+      }
+    }
+
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added].slice(0, 6));
+    }
+    if (rejected.length > 0) {
+      setRuntimeError(
+        `Skipped unsupported or oversized files: ${rejected.join(", ")}. Attach text or code files under 512 KiB.`,
+      );
+    }
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }
+
+  function handleRemoveAttachment(id: string) {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+  }
+
+  function handleToggleDictation() {
+    if (!speechCtor) return;
+    if (dictating && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setDictating(false);
       return;
     }
 
     setRuntimeError(null);
-    if (!overridePrompt) setPromptInput("");
-
-    const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: "user",
-      content: text,
-      createdAt: Date.now(),
+    speechBaseTextRef.current = promptInput.trim();
+    const recognition = new speechCtor();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = navigator.language || "en-US";
+    recognition.onresult = (event) => {
+      let transcript = "";
+      for (let i = 0; i < event.results.length; i += 1) {
+        transcript += event.results[i][0]?.transcript ?? "";
+      }
+      const prefix = speechBaseTextRef.current;
+      const combined = prefix ? `${prefix} ${transcript.trim()}` : transcript.trim();
+      setPromptInput(combined);
     };
-    const assistantId = `a-${Date.now() + 1}`;
+    recognition.onerror = () => {
+      setDictating(false);
+    };
+    recognition.onend = () => {
+      setDictating(false);
+    };
+    recognitionRef.current = recognition;
+    setDictating(true);
+    try {
+      recognition.start();
+    } catch {
+      setDictating(false);
+    }
+  }
+
+  function handleSelectChat(chatId: string) {
+    const found = chats.find((c) => c.id === chatId);
+    if (!found) return;
+    abortGenRef.current?.abort();
+    setGenerating(false);
+    setRuntimeError(null);
+    setActiveChat(found);
+    if (isMobileViewport()) {
+      setSidebarOpen(false);
+    }
+  }
+
+  function handleRenameChat(chatId: string, nextTitle: string) {
+    setChats((prev) => renameChatThread(prev, chatId, nextTitle));
+    setActiveChat((prev) => (prev.id === chatId ? { ...prev, title: nextTitle } : prev));
+  }
+
+  function handleDeleteChat(chatId: string) {
+    setChats((prev) => deleteChatThread(prev, chatId));
+    if (activeChat.id === chatId) {
+      setActiveChat(createChatThread(selectedModel.id));
+    }
+  }
+
+  function handleStopGeneration() {
+    abortGenRef.current?.abort();
+  }
+
+  function handleCancelLoad() {
+    abortLoadRef.current?.abort();
+    setLoadingModelId(null);
+    setLoadProgress(null);
+  }
+
+  async function handleSendPrompt(overridePrompt?: string) {
+    const text = (overridePrompt ?? promptInput).trim();
+    const activeFiles = overridePrompt ? [] : attachments;
+    if ((!text && activeFiles.length === 0) || generating) return;
+
+    if (dictating && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setDictating(false);
+    }
+
+    setRuntimeError(null);
+
+    // Ensure a model is loaded before generating
+    let targetModel = loadedModel;
+    if (!targetModel || !engineRef.current?.isLoaded()) {
+      if (isMobileViewport() && selectedModel.bytes > MOBILE_SAFE_MAX_BYTES) {
+        setPendingOomModel(selectedModel);
+        return;
+      }
+      const ok = await performLoadModel(selectedModel);
+      if (!ok) return;
+      targetModel = selectedModel;
+    }
+
+    const displayPrompt = text || `Analyze the attached file${activeFiles.length > 1 ? "s" : ""}.`;
+    const modelPrompt = buildPromptWithAttachments(
+      displayPrompt,
+      activeFiles,
+      settings.contextSize,
+    );
+
+    if (!overridePrompt) {
+      setPromptInput("");
+      setAttachments([]);
+    }
+
+    const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: `u-${now}`,
+      role: "user",
+      content: displayPrompt,
+      attachmentNames: activeFiles.length > 0 ? activeFiles.map((f) => f.name) : undefined,
+      createdAt: now,
+    };
+    const assistantId = `a-${now + 1}`;
     const placeholder: ChatMessage = {
       id: assistantId,
       role: "assistant",
       content: "",
-      createdAt: Date.now() + 1,
-      modelName: activeModel.displayName,
-      characterName: mode === "eliza" ? activeCharacter.name : undefined,
+      thinking: "",
+      isThinkingOpen: false,
+      isStreaming: true,
+      createdAt: now + 1,
+      modelName: getModelShortName(targetModel),
     };
 
-    const historyBefore = messages.slice(-8);
-    setMessages((prev) => [...prev, userMsg, placeholder]);
+    const historyBefore = activeChat.messages.slice(-8);
+
+    commitActiveThread((prev) => ({
+      ...prev,
+      title: prev.messages.length === 0 ? deriveChatTitle(displayPrompt) : prev.title,
+      modelId: targetModel.id,
+      updatedAt: now,
+      messages: [...prev.messages, userMsg, placeholder],
+    }));
+
     setGenerating(true);
     setLiveTokPerSec(0);
 
     const controller = new AbortController();
     abortGenRef.current = controller;
 
-    const systemPrompt =
-      mode === "eliza" ? buildCharacterSystemPrompt(activeCharacter) : RAW_SYSTEM_PROMPT;
+    const useThinking = Boolean(targetModel.supportsThinking) && thinkingEnabled;
+    const effectiveMaxTokens = useThinking
+      ? Math.max(settings.maxTokens, 1024)
+      : settings.maxTokens;
 
     try {
-      const result = await engineRef.current.generateReply({
+      const result = await engineRef.current!.generateReply({
         messages: [
-          { role: "system", content: systemPrompt },
+          { role: "system", content: SYSTEM_PROMPT },
           ...historyBefore.map((m) => ({ role: m.role, content: m.content })),
-          { role: "user", content: text },
+          { role: "user", content: modelPrompt },
         ],
-        maxTokens: 256,
-        temperature: mode === "eliza" ? 0.7 : 0.55,
+        enableThinking: useThinking,
+        maxTokens: effectiveMaxTokens,
+        temperature: settings.temperature,
         abortSignal: controller.signal,
-        onToken: (partial, tokPerSec) => {
-          setLiveTokPerSec(tokPerSec);
-          setMessages((prev) =>
-            prev.map((item) =>
-              item.id === assistantId ? { ...item, content: partial } : item,
+        onToken: (update) => {
+          setLiveTokPerSec(update.liveTokPerSec);
+          commitActiveThread((prev) => ({
+            ...prev,
+            updatedAt: Date.now(),
+            messages: prev.messages.map((item) =>
+              item.id === assistantId
+                ? {
+                    ...item,
+                    content: update.text,
+                    thinking: update.thinking,
+                    thinkingTokenCount: update.thinkingTokenCount,
+                    isThinkingOpen: update.isThinkingOpen,
+                    isStreaming: true,
+                  }
+                : item,
             ),
-          );
+          }));
         },
       });
 
-      setMessages((prev) =>
-        prev.map((item) =>
+      commitActiveThread((prev) => ({
+        ...prev,
+        updatedAt: Date.now(),
+        messages: prev.messages.map((item) =>
           item.id === assistantId
             ? {
                 ...item,
-                content: result.text || "(Model returned an empty response.)",
+                content:
+                  result.text ||
+                  (result.aborted ? "(Stopped)" : "No response generated. Try asking again."),
+                thinking: result.thinking,
+                thinkingTokenCount: result.thinkingTokenCount,
+                isThinkingOpen: false,
+                isStreaming: false,
                 tokenCount: result.tokenCount,
                 tokensPerSecond: result.tokensPerSecond,
               }
             : item,
         ),
-      );
+      }));
       setLiveTokPerSec(result.tokensPerSecond);
     } catch (error) {
       if (!controller.signal.aborted) {
         const message =
-          error instanceof Error ? error.message : "Inference failed in wllama runtime.";
+          error instanceof Error ? error.message : "Something went wrong while generating a reply.";
         setRuntimeError(message);
-        setMessages((prev) => prev.filter((item) => item.id !== assistantId));
+        commitActiveThread((prev) => ({
+          ...prev,
+          messages: prev.messages.filter((item) => item.id !== assistantId),
+        }));
       }
     } finally {
       setGenerating(false);
     }
-  }
-
-  function handleStopGeneration() {
-    abortGenRef.current?.abort();
-    setGenerating(false);
-  }
-
-  function insertSampleHtmlPreview() {
-    const sampleMessage: ChatMessage = {
-      id: `preview-${Date.now()}`,
-      role: "assistant",
-      content: [
-        "Here is a minimal self-contained HTML artifact rendered inside a sandboxed iframe:",
-        "",
-        "```html",
-        "<!doctype html>",
-        "<html><body style=\"font-family:monospace;padding:16px;background:#faf7f2;color:#141210\">",
-        "<h3 style=\"margin:0 0 8px\">weights.sol Sandboxed Artifact</h3>",
-        "<p style=\"margin:0 0 12px\">Isolated via sandbox=&quot;allow-scripts&quot; (no same-origin access).</p>",
-        "<button id=\"b\" style=\"padding:6px 12px;border:1px solid #141210;background:#fff;cursor:pointer\">Increment Counter: 0</button>",
-        "<script>let n=0;document.getElementById('b').onclick=function(){n+=1;this.textContent='Increment Counter: '+n;};</script>",
-        "</body></html>",
-        "```",
-      ].join("\n"),
-      createdAt: Date.now(),
-      modelName: activeModel?.displayName ?? "Sandbox Demo",
-      characterName: mode === "eliza" ? activeCharacter.name : undefined,
-    };
-    setMessages((prev) => [...prev, sampleMessage]);
   }
 
   const progressPct =
@@ -320,187 +663,250 @@ export function App() {
       ? Math.min(100, Math.round((loadProgress.loaded / loadProgress.total) * 100))
       : 0;
 
-  return (
-    <div className="app-shell">
-      <div className="fm-banner">
-        <span>
-          All models are stored permanently as torrents &amp; on-chain weights on Forever Magnet -&gt;{" "}
-        </span>
-        <a href={FOREVER_MAGNET_URL} target="_blank" rel="noreferrer">
-          forevermagnet.sol.site
-        </a>
-      </div>
+  const isEmptyChat = activeChat.messages.length === 0;
+  const isDark = getEffectiveDark(theme);
+  const currentModel = loadedModel ?? selectedModel;
+  const activePickerLabel = getModelShortName(currentModel);
+  const currentSupportsThinking = Boolean(currentModel.supportsThinking);
+  const canSend = promptInput.trim().length > 0 || attachments.length > 0;
 
-      <header className="studio-header">
-        <div className="studio-header-inner">
-          <div className="brand-lockup">
-            <h1 className="brand-title">{BRAND_NAME}</h1>
-            <span className="brand-domain">{SITE_DOMAIN}</span>
-            <span className="brand-sub">
-              Zero-backend static IQ Pages playground for on-chain GGUF weights and ElizaOS agents
-            </span>
-          </div>
-          <div className="header-controls">
-            <span className="gateway-pill">
-              gateway: {new URL(gateway).host}
-            </span>
+  return (
+    <div
+      className="app-shell"
+      data-sidebar-open={sidebarOpen ? "true" : "false"}
+    >
+      <div
+        className="sidebar-backdrop"
+        hidden={!sidebarOpen}
+        onClick={() => setSidebarOpen(false)}
+      />
+
+      <Sidebar
+        chats={chats}
+        activeChatId={activeChat.id}
+        onNewChat={handleNewChat}
+        onSelectChat={handleSelectChat}
+        onRenameChat={handleRenameChat}
+        onDeleteChat={handleDeleteChat}
+        onOpenSettings={() => {
+          setSettingsOpen(true);
+          if (isMobileViewport()) setSidebarOpen(false);
+        }}
+        onCloseSidebar={() => setSidebarOpen(false)}
+      />
+
+      <div className="main-column">
+        {!bannerDismissed ? (
+          <div className="fm-top-banner" role="region" aria-label="Announcement">
+            <a
+              className="fm-banner-link"
+              href={FOREVER_MAGNET_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>All models are stored permanently on Solana via Forever Magnet</span>
+              <span className="fm-banner-host">
+                forevermagnet.sol.site
+                <ArrowUpRightIcon size={12} />
+              </span>
+            </a>
             <button
               type="button"
-              className="btn btn-small"
-              disabled={syncingBoard}
-              onClick={() => void runBoardSync()}
+              className="fm-banner-dismiss"
+              title="Dismiss announcement"
+              aria-label="Dismiss announcement"
+              onClick={() => setBannerDismissed(true)}
             >
-              {syncingBoard ? "Syncing..." : "Sync Board"}
+              <CloseIcon size={13} />
             </button>
           </div>
-        </div>
-      </header>
+        ) : null}
 
-      <main className="workspace">
-        <ModelCatalog
-          verifiedModels={verified}
-          communityModels={community}
-          directModel={directModel}
-          activeModelId={activeModel?.id ?? null}
-          loadingModelId={loadingModelId}
-          strictSha256={strictSha256}
-          onToggleStrictSha256={setStrictSha256}
-          gateway={gateway}
-          boardStatus={boardStatus}
-          onLoadModel={(model) => void handleLoadModel(model)}
-          onOpenElizaModal={setElizaModalModel}
-          onSelectDirectSig={handleSelectDirectSig}
-        />
+        <header className="top-bar">
+          <div className="top-bar-left">
+            <button
+              type="button"
+              className="icon-btn sidebar-open-btn"
+              title="Open sidebar"
+              aria-label="Open sidebar"
+              onClick={() => setSidebarOpen(true)}
+            >
+              <PanelLeftIcon size={19} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn sidebar-open-btn new-chat-top-btn"
+              title="New chat"
+              aria-label="New chat"
+              onClick={handleNewChat}
+            >
+              <SquarePenIcon size={19} />
+            </button>
 
-        <section className="panel playground" aria-label="In-browser LLM playground">
-          <div className="panel-header">
-            <h2 className="panel-title">Browser Inference Studio</h2>
-            <div className="mode-switch" role="group" aria-label="Chat mode">
+            <div className="model-picker-wrap">
               <button
                 type="button"
-                className={`mode-btn ${mode === "raw" ? "active" : ""}`}
-                onClick={() => setMode("raw")}
+                className="model-picker-btn"
+                data-model-picker-trigger="true"
+                aria-expanded={modelPopoverOpen}
+                aria-haspopup="dialog"
+                aria-label="Choose model"
+                onClick={() => setModelPopoverOpen((prev) => !prev)}
               >
-                Raw Chat
+                <span className="model-name">{activePickerLabel}</span>
+                {loadingModelId ? (
+                  <span className="model-dot loading" aria-label="Loading" />
+                ) : loadedModel ? (
+                  <span className="model-dot ready" aria-label="Loaded" />
+                ) : null}
+                <ChevronDownIcon size={15} className="model-picker-chevron" />
               </button>
-              <button
-                type="button"
-                className={`mode-btn ${mode === "eliza" ? "active" : ""}`}
-                onClick={() => setMode("eliza")}
-              >
-                ElizaOS Character
-              </button>
+
+              <ModelPopover
+                open={modelPopoverOpen}
+                onClose={() => setModelPopoverOpen(false)}
+                verifiedModels={verified}
+                communityModels={community}
+                directModel={directModel}
+                selectedModelId={selectedModel.id}
+                loadedModelId={loadedModelId}
+                loadingModelId={loadingModelId}
+                loadProgressPct={progressPct}
+                gateway={settings.primaryGateway}
+                boardStatus={boardStatus}
+                syncingBoard={syncingBoard}
+                onSyncBoard={() => void runBoardSync()}
+                onSelectAndLoad={(model) => requestLoadModel(model)}
+                onSelectDirectSig={handleSelectDirectSig}
+              />
             </div>
           </div>
 
-          <div className="runtime-bar">
-            <div className="runtime-row">
-              <strong>
-                {activeModel
-                  ? `Active: ${activeModel.displayName}`
-                  : "No model loaded yet (select a GGUF archive on the left)"}
-              </strong>
-              <span className="runtime-metrics">
-                n_ctx: {DEFAULT_N_CTX} | n_threads: {DEFAULT_N_THREADS}
-                {rangeVerified ? " | HTTP 206" : ""}
-                {verifiedDigest ? " | SHA-256 OK" : ""}
-                {liveTokPerSec > 0 ? ` | ${liveTokPerSec.toFixed(1)} tok/s` : ""}
-              </span>
-            </div>
+          <div className="top-bar-right">
+            <button
+              type="button"
+              className="icon-btn"
+              title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+              aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+              onClick={() => setTheme(isDark ? "light" : "dark")}
+            >
+              {isDark ? <SunIcon size={18} /> : <MoonIcon size={18} />}
+            </button>
+          </div>
+        </header>
 
-            {loadProgress && loadingModelId ? (
-              <div>
-                <div className="runtime-row">
-                  <span className="runtime-metrics">{loadProgress.message}</span>
-                  <span className="runtime-metrics">
-                    {loadProgress.total > 0
-                      ? `${formatBytes(loadProgress.loaded)} / ${formatBytes(loadProgress.total)} (${progressPct}%)`
-                      : "..."}
+        {loadingModelId && loadProgress ? (
+          <div className="load-strip" role="status" aria-live="polite">
+            <div className="load-strip-inner">
+              <div className="load-strip-row">
+                <span className="load-strip-text">{loadProgress.message}</span>
+                <div className="load-strip-right">
+                  {loadProgress.total > 0 ? (
+                    <span className="load-strip-meta">
+                      {formatBytes(loadProgress.loaded)} / {formatBytes(loadProgress.total)} (
+                      {progressPct}%)
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="load-cancel-btn"
+                    onClick={handleCancelLoad}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+              <div className="load-progress-track">
+                <div
+                  className="load-progress-fill"
+                  style={{ width: `${Math.max(4, progressPct)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {runtimeError ? (
+          <div className="error-strip" role="alert">
+            <span>{runtimeError}</span>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              aria-label="Dismiss error"
+              onClick={() => setRuntimeError(null)}
+            >
+              <CloseIcon size={14} />
+            </button>
+          </div>
+        ) : null}
+
+        <main ref={viewportRef} className="chat-viewport scroller">
+          {isEmptyChat ? (
+            <section className="empty-state" aria-label="Welcome">
+              <div className="hero-mark" aria-hidden="true">
+                <WeightsMarkIcon size={54} />
+              </div>
+              <h1 className="hero-heading">What can I help with?</h1>
+              <p className="hero-subtitle">
+                {SITE_DOMAIN} · Permanent on-chain open weights
+              </p>
+            </section>
+          ) : (
+            <section className="thread-view" aria-label="Conversation">
+              {activeChat.messages.map((msg) => (
+                <MessageView key={msg.id} message={msg} />
+              ))}
+            </section>
+          )}
+        </main>
+
+        <div className="composer-shell" data-centered={isEmptyChat ? "true" : "false"}>
+          <form
+            className="composer-card"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleSendPrompt();
+            }}
+          >
+            {attachments.length > 0 ? (
+              <div className="attachment-list" aria-label="Attached files">
+                {attachments.map((file) => (
+                  <span key={file.id} className="attachment-chip">
+                    <FileTextIcon size={13} />
+                    <span className="attachment-name">{file.name}</span>
+                    <button
+                      type="button"
+                      className="attachment-remove"
+                      title={`Remove ${file.name}`}
+                      aria-label={`Remove ${file.name}`}
+                      onClick={() => handleRemoveAttachment(file.id)}
+                    >
+                      <CloseIcon size={12} />
+                    </button>
                   </span>
-                </div>
-                <div className="progress-track" aria-label="Model load progress">
-                  <div className="progress-fill" style={{ width: `${progressPct}%` }} />
-                </div>
+                ))}
               </div>
             ) : null}
-          </div>
 
-          {runtimeError ? <p className="error-banner">{runtimeError}</p> : null}
-
-          {mode === "eliza" ? (
-            <CharacterPanel
-              characters={allCharacters}
-              activeCharacter={activeCharacter}
-              onSelectCharacter={setActiveCharacterName}
-              onImportCharacter={handleImportCharacter}
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="visually-hidden"
+              multiple
+              accept={ACCEPTED_FILE_INPUT}
+              aria-label="Attach text or code file"
+              onChange={(event) => void handleAttachFiles(event.target.files)}
             />
-          ) : null}
 
-          <div className="chat-feed" aria-live="polite">
-            {messages.length === 0 ? (
-              <div className="empty-state">
-                {mode === "eliza" ? (
-                  <>
-                    <strong>{activeCharacter.name}</strong> character mode is active. Load any GGUF
-                    model from the archive list to converse locally with your ElizaOS character
-                    prompt. Chats and imported <code>character.json</code> files stay in local
-                    browser storage.
-                  </>
-                ) : (
-                  <>
-                    Single-threaded WebAssembly inference (<code>@wllama/wllama@4.0.0</code>) with
-                    zero COOP/COEP headers required. Load a GGUF archive on the left to stream
-                    weights over HTTP 206 byte ranges and prompt directly on your device.
-                  </>
-                )}
-              </div>
-            ) : (
-              messages.map((msg) => <MessageView key={msg.id} message={msg} />)
-            )}
-          </div>
-
-          <div className="composer-area">
-            <div className="quick-prompts">
-              <button
-                type="button"
-                className="btn btn-small"
-                onClick={() => setPromptInput("Explain Solana in 1 sentence.")}
-              >
-                Prompt: Explain Solana in 1 sentence
-              </button>
-              <button
-                type="button"
-                className="btn btn-small"
-                onClick={() =>
-                  setPromptInput(
-                    "Write a tiny self-contained ```html``` widget showing a live Solana slot counter.",
-                  )
-                }
-              >
-                Prompt: HTML Widget
-              </button>
-              <button type="button" className="btn btn-small" onClick={insertSampleHtmlPreview}>
-                Demo Sandboxed HTML Preview
-              </button>
-              {messages.length > 0 ? (
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  onClick={() => setMessages([])}
-                >
-                  Clear Chat
-                </button>
-              ) : null}
-            </div>
-
-            <form
-              className="composer-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void handleSendPrompt();
-              }}
-            >
+            <div className="growable-textarea" data-replicated-value={promptInput}>
+              <label htmlFor="prompt-input" className="visually-hidden">
+                Ask anything
+              </label>
               <textarea
+                ref={textareaRef}
+                id="prompt-input"
+                className="prompt-input"
+                rows={1}
                 value={promptInput}
                 onChange={(event) => setPromptInput(event.target.value)}
                 onKeyDown={(event) => {
@@ -509,53 +915,135 @@ export function App() {
                     void handleSendPrompt();
                   }
                 }}
-                placeholder={
-                  mode === "eliza"
-                    ? `Message ${activeCharacter.name} (local browser inference)...`
-                    : "Ask the loaded on-chain GGUF model..."
-                }
-                aria-label="Prompt input"
+                placeholder="Ask anything"
+                autoComplete="off"
+                spellCheck
               />
-              <div className="composer-buttons">
+            </div>
+
+            <div className="composer-toolbar">
+              <div className="composer-tools-left">
+                <button
+                  type="button"
+                  className="composer-icon-btn"
+                  title="Attach text or code file"
+                  aria-label="Attach text or code file"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <PlusIcon size={17} />
+                </button>
+
+                {currentSupportsThinking ? (
+                  <button
+                    type="button"
+                    className="composer-chip"
+                    data-active={thinkingEnabled ? "true" : "false"}
+                    aria-pressed={thinkingEnabled}
+                    title={
+                      thinkingEnabled
+                        ? "Thinking mode is on (click to turn off)"
+                        : "Turn on step-by-step thinking"
+                    }
+                    onClick={() => setThinkingEnabled((prev) => !prev)}
+                  >
+                    <LightbulbIcon size={15} />
+                    <span>{thinkingEnabled ? "Thinking: On" : "Thinking"}</span>
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="composer-tools-right">
+                {generating && liveTokPerSec > 0 ? (
+                  <span className="live-speed-badge">{liveTokPerSec.toFixed(1)} tok/s</span>
+                ) : null}
+
+                {speechCtor && !generating ? (
+                  <button
+                    type="button"
+                    className="composer-icon-btn mic-btn"
+                    data-recording={dictating ? "true" : "false"}
+                    aria-pressed={dictating}
+                    title={dictating ? "Stop voice dictation" : "Dictate with microphone"}
+                    aria-label={dictating ? "Stop voice dictation" : "Dictate with microphone"}
+                    onClick={handleToggleDictation}
+                  >
+                    <MicIcon size={16} />
+                  </button>
+                ) : null}
+
                 {generating ? (
                   <button
                     type="button"
-                    className="btn"
+                    className="send-btn"
+                    title="Stop generating"
+                    aria-label="Stop generating"
                     onClick={handleStopGeneration}
                   >
-                    Stop
+                    <StopSquareIcon size={13} />
                   </button>
                 ) : (
                   <button
                     type="submit"
-                    className="btn btn-primary"
-                    disabled={!promptInput.trim() || !activeModel || Boolean(loadingModelId)}
+                    className="send-btn"
+                    data-empty={!canSend ? "true" : "false"}
+                    disabled={!canSend || Boolean(loadingModelId)}
+                    title="Send message"
+                    aria-label="Send message"
                   >
-                    Send
+                    <ArrowUpIcon size={17} />
                   </button>
                 )}
               </div>
-            </form>
-          </div>
-        </section>
-      </main>
+            </div>
+          </form>
 
-      <footer className="studio-footer">
-        <span>
-          {BRAND_NAME} ({SITE_DOMAIN}) | Static IQ Pages bundle | Zero backend, zero tracking
-        </span>
-        <span>
-          Forever Magnet Board PDA: <code>{BOARD_PDA}</code>
-        </span>
-      </footer>
+          {isEmptyChat ? (
+            <div className="suggestion-pills" aria-label="Suggested prompts">
+              {STARTER_CHIPS.map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  className="suggestion-pill"
+                  disabled={Boolean(loadingModelId) || generating}
+                  onClick={() => void handleSendPrompt(chip.prompt)}
+                >
+                  {chip.icon === "sparkle" ? <SparkleIcon size={15} /> : null}
+                  {chip.icon === "code" ? <CodeIcon size={15} /> : null}
+                  {chip.icon === "compass" ? <CompassIcon size={15} /> : null}
+                  <span>{chip.label}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
 
-      {elizaModalModel ? (
-        <ElizaModal
-          model={elizaModalModel}
-          gateway={gateway}
-          onClose={() => setElizaModalModel(null)}
-        />
-      ) : null}
+          <p className="composer-disclaimer">
+            Models run locally on your device. No account or server required. Stored on Solana via{" "}
+            <a href={IQLABS_URL} target="_blank" rel="noopener noreferrer">
+              IQLabs
+            </a>
+            .
+          </p>
+        </div>
+      </div>
+
+      <OomModal
+        model={pendingOomModel}
+        onCancel={() => setPendingOomModel(null)}
+        onConfirm={(model) => {
+          setPendingOomModel(null);
+          requestLoadModel(model, true);
+        }}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        onClose={() => setSettingsOpen(false)}
+        onSave={(next) => {
+          setSettings(next);
+          void runBoardSync(next);
+        }}
+      />
     </div>
   );
 }

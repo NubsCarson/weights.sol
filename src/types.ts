@@ -2,16 +2,20 @@ export type ModelOrigin = "verified" | "community" | "direct";
 
 export type DeviceCompatibility = "phone-desktop" | "desktop-recommended";
 
+export type ThemeChoice = "system" | "dark" | "light";
+
 export interface ModelEntry {
   readonly id: string;
   readonly name: string;
   readonly displayName: string;
+  readonly shortName?: string;
   readonly family: string;
   readonly quantization: string;
   readonly bytes: number;
   readonly sha256: string;
   readonly verified: boolean;
   readonly origin: ModelOrigin;
+  readonly supportsThinking?: boolean;
   readonly summary?: string;
   readonly sourceSig?: string;
   readonly manifestSig?: string;
@@ -19,39 +23,28 @@ export interface ModelEntry {
   readonly localPath?: string;
 }
 
-export type ChatMode = "raw" | "eliza";
-
 export interface ChatMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
   readonly content: string;
+  readonly attachmentNames?: readonly string[];
+  readonly thinking?: string;
+  readonly thinkingTokenCount?: number;
+  readonly isThinkingOpen?: boolean;
+  readonly isStreaming?: boolean;
   readonly createdAt: number;
   readonly tokensPerSecond?: number;
   readonly tokenCount?: number;
   readonly modelName?: string;
-  readonly characterName?: string;
 }
 
-export interface ElizaMessageTurn {
-  readonly user: string;
-  readonly content: {
-    readonly text: string;
-  };
-}
-
-export interface ElizaCharacter {
-  readonly name: string;
-  readonly system?: string;
-  readonly bio?: string | readonly string[];
-  readonly lore?: readonly string[];
-  readonly adjectives?: readonly string[];
-  readonly topics?: readonly string[];
-  readonly style?: {
-    readonly all?: readonly string[];
-    readonly chat?: readonly string[];
-    readonly post?: readonly string[];
-  };
-  readonly messageExamples?: readonly (readonly ElizaMessageTurn[])[];
+export interface ChatThread {
+  readonly id: string;
+  readonly title: string;
+  readonly modelId?: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly messages: readonly ChatMessage[];
 }
 
 export interface BoardSyncResult {
