@@ -1472,8 +1472,8 @@ textarea:focus-visible {
 }
 
 .composer-attach-btn {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   flex-shrink: 0;
 }
 
@@ -1482,6 +1482,7 @@ textarea:focus-visible {
   min-width: 0;
   display: flex;
   align-items: center;
+  min-height: 36px;
 }
 
 .prompt-input {
@@ -1490,12 +1491,12 @@ textarea:focus-visible {
   width: 100%;
   min-block-size: 24px;
   max-block-size: 8lh;
-  padding: 5px 4px;
+  padding: 6px 4px;
   border: 0;
   background: transparent;
   color: var(--text-primary);
   font-size: 15.5px;
-  line-height: 1.5;
+  line-height: 24px;
   resize: none;
   outline: none;
   overflow-y: auto;
@@ -1613,8 +1614,8 @@ textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
@@ -1674,8 +1675,8 @@ textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border: 0;
   border-radius: 999px;
   background-color: var(--send-bg);

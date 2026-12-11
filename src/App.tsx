@@ -19,14 +19,12 @@ import {
   LightbulbIcon,
   MicIcon,
   MicOffIcon,
-  MoonIcon,
   PanelLeftIcon,
   PlusIcon,
   SlidersIcon,
   SparkleIcon,
   SquarePenIcon,
   StopSquareIcon,
-  SunIcon,
   WeightsMarkIcon,
 } from "./components/Icons.tsx";
 import { DeleteChatModal } from "./components/DeleteChatModal.tsx";
@@ -70,7 +68,7 @@ import {
   resolveModelUrl,
   syncForeverMagnetBoard,
 } from "./forever-magnet.ts";
-import type { ChatMessage, ChatThread, ModelEntry, ThemeChoice } from "./types.ts";
+import type { ChatMessage, ChatThread, ModelEntry } from "./types.ts";
 import { BrowserWeightEngine, type LoadProgressEvent } from "./wllama-engine.ts";
 
 const SYSTEM_PROMPT =
@@ -99,26 +97,6 @@ const STARTER_CHIPS = [
     icon: "compass" as const,
   },
 ];
-
-function getInitialTheme(): ThemeChoice {
-  if (typeof localStorage === "undefined") return "system";
-  try {
-    const val = localStorage.getItem("color-scheme");
-    if (val === "dark" || val === "light") return val;
-  } catch {
-    // ignore storage errors
-  }
-  return "system";
-}
-
-function getEffectiveDark(theme: ThemeChoice): boolean {
-  if (theme === "dark") return true;
-  if (theme === "light") return false;
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  }
-  return false;
-}
 
 function isMobileViewport(): boolean {
   return typeof window !== "undefined" && window.innerWidth <= 820;
@@ -202,7 +180,6 @@ export function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobileViewport());
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
-  const [theme, setTheme] = useState<ThemeChoice>(getInitialTheme);
   const [thinkingEnabled, setThinkingEnabled] = useState(false);
 
   const [chats, setChats] = useState<ChatThread[]>(() => loadSavedChats());
@@ -233,22 +210,6 @@ export function App() {
   const loadedModel = loadedModelId
     ? allModels.find((m) => m.id === loadedModelId) ?? null
     : null;
-
-  useEffect(() => {
-    const meta = document.querySelector('meta[name="color-scheme"]');
-    if (meta) {
-      meta.setAttribute("content", theme === "system" ? "light dark" : theme);
-    }
-    try {
-      if (theme === "system") {
-        localStorage.removeItem("color-scheme");
-      } else {
-        localStorage.setItem("color-scheme", theme);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, [theme]);
 
   useEffect(() => {
     saveChats(chats);
@@ -816,7 +777,6 @@ export function App() {
       : 0;
 
   const isEmptyChat = activeChat.messages.length === 0;
-  const isDark = getEffectiveDark(theme);
   const currentModel = loadedModel ?? selectedModel;
   const activePickerLabel = getModelShortName(currentModel);
   const currentSupportsThinking = Boolean(currentModel.supportsThinking);
@@ -961,15 +921,6 @@ export function App() {
               onClick={() => setHelpOpen(true)}
             >
               <HelpCircleIcon size={18} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              title={isDark ? "Switch to light mode" : "Switch to dark mode"}
-              aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
-              onClick={() => setTheme(isDark ? "light" : "dark")}
-            >
-              {isDark ? <SunIcon size={18} /> : <MoonIcon size={18} />}
             </button>
           </div>
         </header>
@@ -1178,7 +1129,7 @@ export function App() {
                 aria-label="Attach text or code file"
                 onClick={() => fileInputRef.current?.click()}
               >
-                <PlusIcon size={18} />
+                <PlusIcon size={20} />
               </button>
 
               <div className="growable-textarea" data-replicated-value={promptInput}>
@@ -1245,7 +1196,7 @@ export function App() {
                       aria-label={voice.muted ? "Turn on microphone" : "Turn off microphone"}
                       onClick={voice.toggleMute}
                     >
-                      {voice.muted ? <MicOffIcon size={16} /> : <MicIcon size={16} />}
+                      {voice.muted ? <MicOffIcon size={19} /> : <MicIcon size={19} />}
                     </button>
                     {canSend ? (
                       <button
@@ -1280,7 +1231,7 @@ export function App() {
                         aria-label="Dictate"
                         onClick={handleToggleDictation}
                       >
-                        <MicIcon size={16} />
+                        <MicIcon size={19} />
                       </button>
                     ) : null}
 
