@@ -1,0 +1,37 @@
+{
+  "name": "weights-sol",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-backend static IQ Pages playground for running on-chain GGUF open-weight LLMs and ElizaOS characters directly in the browser.",
+  "author": "NubsCarson <nubs@nubs.site>",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "prepare:wasm": "node scripts/copy-wllama-wasm.mjs",
+    "dev": "npm run prepare:wasm && vite",
+    "build": "npm run prepare:wasm && vite build",
+    "preview": "node scripts/local-preview-server.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/plugin-solana-weights/tsconfig.json --noEmit",
+    "test:web": "vitest run",
+    "test:plugin": "npm --workspace packages/plugin-solana-weights test",
+    "test": "npm run test:web && npm run test:plugin"
+  },
+  "dependencies": {
+    "@wllama/wllama": "4.0.0",
+    "@wllama/wllama-compat": "4.0.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.3"
+  }
+}

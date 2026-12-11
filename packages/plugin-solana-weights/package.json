@@ -1,0 +1,29 @@
+{
+  "name": "@weights-sol/plugin-solana-weights",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "ElizaOS plugin that streams and SHA-256 verifies open-weight GGUF models directly from Solana IQ gateways and Forever Magnet manifests.",
+  "author": "NubsCarson <nubs@nubs.site>",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "elizaos",
+    "solana",
+    "gguf",
+    "forever-magnet",
+    "open-weights",
+    "llm"
+  ]
+}
