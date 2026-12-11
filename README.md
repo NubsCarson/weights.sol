@@ -27,11 +27,11 @@ All V1 artifacts are permanently inscribed on Solana mainnet (`txv1`) and stream
 | Model | Size | Target | Receipts |
 | --- | --- | --- | --- |
 | `LFM2-350M-Q4_K_M.gguf` | 218.69 MiB | Phone + desktop | `sourceSig`: `2BBysUe45Av3p3CgzpH59DQFz4BQ9hrL4G2Znk3Cc1VrsudcLq26u9mQcpFy8ABb2Wq8nPjctKxkc5VFcD42aFR6`<br>`manifestSig`: `5af4QiQBbyUGGS3m8JFHrtHec3CPkmRb7NjSUfnD1U2vcpUuVyMvarXfu4QyRH7ajwqCuKXfmsiAJ6kVZk32Kk5r`<br>`sha256`: `a4d000c7064bd3b2e42c6845836286a899a4e79cf1791da1a6797b58d575957d` |
-| `Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf` | 503.07 MiB | Uncensored Thinking | `sourceSig`: `2dSTQLHromrBeyLTNkZ9uGnefkLXbLBpSWTndAXtxh1Qp6oPKSqfcUu1GsVQnkjibHzQ2oszdBVXuTWxAxskeGup`<br>`manifestSig`: `4v6UsHn1663rLnv6iHfC35znt5MdzVNuY8rrVuyhMyc57JFYKi1Xb9fmw4QZFcw7LK8U1MA6FHsQ3Kg9Gci7V7t1`<br>`sha256`: `411e0f945a5d57c63f33bcb5bfa4d5c2711d1ce28cb7635201ac0c311a7dfdf0` |
+| `Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf` | 503.07 MiB | Uncensored Thinking | `sourceSig`: `3XMJhJnk5r53e33f8is93KPQyFaHxMQU3MiYA6GVGc9GAcDDSw93sBUBvwPsBGj884oNnGYHAHGZWtHvRykHDTjM`<br>`manifestSig`: `5d37E3F4YY3p1Vo6KzrpwQkwyNpfVXbCdpF37okGBPSMMfKTRDT71FfakyLPLKA24A4TGxyx8akNhvhP2YFhwmuW`<br>`sha256`: `411e0f945a5d57c63f33bcb5bfa4d5c2711d1ce28cb7635201ac0c311a7dfdf0` |
 
 ### On-Chain Site Source (IQ Git)
 
-- **IQ Git repo (`weights.sol.site`) tree sig:** `XwF9AGvuWUKksKjQiyJqUinD8s12mTGRMsMMKv1SEEraQk3N4JkvMAoghRkkYkjSfatqVkPYvWgc7kRSJL7AP3R`
+- **IQ Git repo (`weights.sol.site`) tree sig:** `5vhmgqrRj8uxes9wDJV7o4B21S2GpmR2BuyRHrdraYgzr3f7NNx4isthdaF9dukhHeLNDsXuZ9UQPipMw6zErBUo`
 
 ## Offline Verification (`curl` + `shasum`)
 
@@ -44,7 +44,7 @@ curl -fL "https://gateway.solanainternet.com/media/2BBysUe45Av3p3CgzpH59DQFz4BQ9
 echo "a4d000c7064bd3b2e42c6845836286a899a4e79cf1791da1a6797b58d575957d  LFM2-350M-Q4_K_M.gguf" | shasum -a 256 -c -
 
 # Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf (503.07 MiB)
-curl -fL "https://gateway.solanainternet.com/media/2dSTQLHromrBeyLTNkZ9uGnefkLXbLBpSWTndAXtxh1Qp6oPKSqfcUu1GsVQnkjibHzQ2oszdBVXuTWxAxskeGup" \
+curl -fL "https://gateway.solanainternet.com/media/3XMJhJnk5r53e33f8is93KPQyFaHxMQU3MiYA6GVGc9GAcDDSw93sBUBvwPsBGj884oNnGYHAHGZWtHvRykHDTjM" \
   -o Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf
 echo "411e0f945a5d57c63f33bcb5bfa4d5c2711d1ce28cb7635201ac0c311a7dfdf0  Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf" | shasum -a 256 -c -
 ```
