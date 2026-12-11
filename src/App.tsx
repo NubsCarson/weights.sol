@@ -30,6 +30,7 @@ import {
   WeightsMarkIcon,
 } from "./components/Icons.tsx";
 import { DeleteChatModal } from "./components/DeleteChatModal.tsx";
+import { DictationBar } from "./components/DictationBar.tsx";
 import { HowItWorksModal } from "./components/HowItWorksModal.tsx";
 import { MessageView } from "./components/MessageView.tsx";
 import { ModelPopover } from "./components/ModelPopover.tsx";
@@ -162,7 +163,6 @@ export function App() {
   const engineRef = useRef<BrowserWeightEngine | null>(null);
   const abortLoadRef = useRef<AbortController | null>(null);
   const abortGenRef = useRef<AbortController | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -216,8 +216,9 @@ export function App() {
   const [generating, setGenerating] = useState(false);
   const [liveTokPerSec, setLiveTokPerSec] = useState(0);
 
-  const speechCtor = useMemo(() => getSpeechRecognitionCtor(), []);
-  const speechBaseTextRef = useRef("");
+  const canDictate =
+    typeof window !== "undefined" &&
+    (Boolean(navigator.mediaDevices?.getUserMedia) || Boolean(getSpeechRecognitionCtor()));
 
   const allModels = useMemo(() => {
     const map = new Map<string, ModelEntry>();
@@ -283,7 +284,6 @@ export function App() {
   useEffect(() => {
     void runBoardSync();
     return () => {
-      recognitionRef.current?.stop();
       abortLoadRef.current?.abort();
       abortGenRef.current?.abort();
       void engineRef.current?.unload();
@@ -403,7 +403,6 @@ export function App() {
   }
 
   function handleNewChat() {
-    recognitionRef.current?.stop();
     setDictating(false);
     abortGenRef.current?.abort();
     setGenerating(false);
@@ -467,40 +466,21 @@ export function App() {
   }
 
   function handleToggleDictation() {
-    if (!speechCtor) return;
-    if (dictating && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setDictating(false);
-      return;
-    }
-
+    if (!canDictate) return;
     setRuntimeError(null);
-    speechBaseTextRef.current = promptInput.trim();
-    const recognition = new speechCtor();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = navigator.language || "en-US";
-    recognition.onresult = (event) => {
-      let transcript = "";
-      for (let i = 0; i < event.results.length; i += 1) {
-        transcript += event.results[i][0]?.transcript ?? "";
-      }
-      const prefix = speechBaseTextRef.current;
-      const combined = prefix ? `${prefix} ${transcript.trim()}` : transcript.trim();
+    setDictating((prev) => !prev);
+  }
+
+  function handleDictationComplete(transcript: string, autoSend: boolean) {
+    setDictating(false);
+    const base = promptInput.trim();
+    const combined = base ? `${base} ${transcript}` : transcript;
+    if (autoSend) {
+      setPromptInput("");
+      void handleSendPrompt(combined);
+    } else {
       setPromptInput(combined);
-    };
-    recognition.onerror = () => {
-      setDictating(false);
-    };
-    recognition.onend = () => {
-      setDictating(false);
-    };
-    recognitionRef.current = recognition;
-    setDictating(true);
-    try {
-      recognition.start();
-    } catch {
-      setDictating(false);
+      window.setTimeout(() => textareaRef.current?.focus(), 20);
     }
   }
 
@@ -674,8 +654,7 @@ export function App() {
     const activeFiles = overridePrompt ? [] : attachments;
     if ((!text && activeFiles.length === 0) || generating) return;
 
-    if (dictating && recognitionRef.current) {
-      recognitionRef.current.stop();
+    if (dictating) {
       setDictating(false);
     }
 
@@ -1184,6 +1163,13 @@ export function App() {
               onChange={(event) => void handleAttachFiles(event.target.files)}
             />
 
+            {dictating && !voiceActive ? (
+              <DictationBar
+                onCancel={() => setDictating(false)}
+                onComplete={handleDictationComplete}
+                onError={(msg) => setRuntimeError(msg)}
+              />
+            ) : (
             <div className="composer-row">
               <button
                 type="button"
@@ -1285,14 +1271,13 @@ export function App() {
                   </>
                 ) : (
                   <>
-                    {speechCtor && !generating ? (
+                    {canDictate && !generating ? (
                       <button
                         type="button"
                         className="composer-icon-btn mic-btn"
-                        data-recording={dictating ? "true" : "false"}
-                        aria-pressed={dictating}
-                        title={dictating ? "Stop voice dictation" : "Dictate"}
-                        aria-label={dictating ? "Stop voice dictation" : "Dictate"}
+                        data-testid="btn-start-dictate"
+                        title="Dictate"
+                        aria-label="Dictate"
                         onClick={handleToggleDictation}
                       >
                         <MicIcon size={16} />
@@ -1348,6 +1333,7 @@ export function App() {
                 )}
               </div>
             </div>
+            )}
           </form>
 
           {isEmptyChat && !voiceActive ? (
