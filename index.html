@@ -4,23 +4,65 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <script>
-      try {
-        document.querySelector('meta[name="color-scheme"]').content =
-          localStorage.getItem("color-scheme") || "light dark";
-      } catch (_) {}
-    </script>
-    <meta name="theme-color" content="#212121" />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171717'/%3E%3Cg transform='translate(4 4)' fill='none' stroke='%23ececec' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.75' stroke-width='1.8'/%3E%3Cpath d='M9.2 6.35a6.3 6.3 0 0 1 5.6 0' stroke-width='1.9'/%3E%3Cpath d='M18.29 12.6a6.3 6.3 0 0 1-2.8 4.85' stroke-width='1.9'/%3E%3Cpath d='M8.51 17.45a6.3 6.3 0 0 1-2.8-4.85' stroke-width='1.9'/%3E%3Ccircle cx='12' cy='12' r='2.65' stroke-width='1.75'/%3E%3C/g%3E%3C/svg%3E"
-    />
-    <title>weights.sol</title>
+    <meta name="theme-color" content="#212121" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+
+    <title>weights.sol | Permanent Open-Weight AI on Solana</title>
     <meta
       name="description"
-      content="Zero-backend local AI chat running permanent on-chain GGUF open-weight models directly in your browser via WebAssembly."
+      content="You can't KYC math. Run permanent open-weight AI models stored on Solana directly in your browser via WebAssembly. Zero accounts, zero servers, zero Hugging Face."
     />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://weights.sol.site/" />
+
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="weights.sol" />
+    <meta property="og:url" content="https://weights.sol.site/" />
+    <meta property="og:title" content="weights.sol | You can't KYC math." />
+    <meta
+      property="og:description"
+      content="Permanent open-weight AI models stored on Solana via IQLabs &amp; Forever Magnet, running 100% locally in your browser. Zero accounts. Zero servers."
+    />
+    <meta property="og:image" content="https://weights.sol.site/og-card.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="weights.sol geometric weight plate mark with tagline You can't KYC math. Permanent open-weight AI on Solana, zero servers."
+    />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="weights.sol | You can't KYC math." />
+    <meta
+      name="twitter:description"
+      content="Permanent open-weight AI models stored on Solana, running 100% locally in your browser. Zero accounts. Zero servers."
+    />
+    <meta name="twitter:image" content="https://weights.sol.site/og-card.png" />
+    <meta
+      name="twitter:image:alt"
+      content="weights.sol geometric weight plate mark with tagline You can't KYC math. Permanent open-weight AI on Solana, zero servers."
+    />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "weights.sol",
+        "url": "https://weights.sol.site/",
+        "applicationCategory": "AIApplication",
+        "operatingSystem": "Any",
+        "description": "Zero-backend local AI chat running permanent on-chain GGUF open-weight models stored on Solana directly in the browser via WebAssembly.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
