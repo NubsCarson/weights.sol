@@ -82,10 +82,46 @@ function postProgress(stage: "tts" | "stt", label: string, pct: number) {
   });
 }
 
+async function hasWebGpu(): Promise<boolean> {
+  try {
+    const nav = globalThis.navigator as Navigator & {
+      gpu?: { requestAdapter?: () => Promise<unknown | null> };
+    };
+    if (!nav?.gpu?.requestAdapter) return false;
+    const adapter = await nav.gpu.requestAdapter();
+    return Boolean(adapter);
+  } catch {
+    return false;
+  }
+}
+
 async function getKokoro(): Promise<{ tts: KokoroInstance; backend: "webgpu" | "wasm" }> {
   if (!kokoroPromise) {
     kokoroPromise = (async () => {
       const kokoroMod = await import("kokoro-js");
+      if (await hasWebGpu()) {
+        try {
+          postProgress("tts", "Loading Kokoro-82M WebGPU (fp32)...", 10);
+          const tts = await kokoroMod.KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
+            dtype: "fp32",
+            device: "webgpu",
+            progress_callback: (info: { status?: string; progress?: number; file?: string }) => {
+              if (typeof info?.progress === "number") {
+                postProgress(
+                  "tts",
+                  `Loading Kokoro-82M WebGPU (${info.file ? info.file.split("/").pop() : "weights"})...`,
+                  info.progress,
+                );
+              }
+            },
+          });
+          postProgress("tts", "Kokoro-82M WebGPU ready", 100);
+          return { tts: tts as unknown as KokoroInstance, backend: "webgpu" as const };
+        } catch (err) {
+          console.warn("[weights.sol] Kokoro WebGPU fp32 failed, falling back to WASM q8:", err);
+        }
+      }
+
       postProgress("tts", "Loading Kokoro-82M q8 (88 MiB local WASM)...", 10);
       const tts = await kokoroMod.KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
         dtype: "q8",

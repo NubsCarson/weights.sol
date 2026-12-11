@@ -1031,7 +1031,7 @@ export function VoiceSettingsPopover({
             onClick={() => onChangeMode("neural")}
           >
             <span className="voice-opt-title">Voice B · Neural</span>
-            <span className="voice-opt-desc">Local Whisper + Kokoro-82M q8</span>
+            <span className="voice-opt-desc">Local Whisper + Kokoro-82M (WebGPU)</span>
           </button>
         </div>
       </div>

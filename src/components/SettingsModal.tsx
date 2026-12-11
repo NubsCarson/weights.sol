@@ -23,6 +23,7 @@ export function SettingsModal({
   onClose,
   onSave,
 }: SettingsModalProps) {
+  const [tab, setTab] = useState<"general" | "network">("general");
   const [primaryGateway, setPrimaryGateway] = useState(settings.primaryGateway);
   const [fallbackGateway, setFallbackGateway] = useState(settings.fallbackGateway);
   const [solanaRpcUrl, setSolanaRpcUrl] = useState(settings.solanaRpcUrl);
@@ -33,6 +34,7 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!open) return;
+    setTab("general");
     setPrimaryGateway(settings.primaryGateway);
     setFallbackGateway(settings.fallbackGateway);
     setSolanaRpcUrl(settings.solanaRpcUrl);
@@ -81,166 +83,186 @@ export function SettingsModal({
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
-        className="modal-card modal-settings"
+        className="modal-card modal-settings-clean"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="modal-header">
-          <h2 id="settings-modal-title" className="modal-title">
+        <button
+          type="button"
+          className="icon-btn guide-close-btn"
+          aria-label="Close settings"
+          onClick={onClose}
+        >
+          <CloseIcon size={18} />
+        </button>
+
+        <div className="settings-clean-head">
+          <h2 id="settings-modal-title" className="guide-title">
             Settings
           </h2>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Close settings"
-            onClick={onClose}
-          >
-            <CloseIcon size={18} />
-          </button>
+          <div className="segmented-control" role="tablist" aria-label="Settings sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "general"}
+              className="seg-btn"
+              data-active={tab === "general" ? "true" : "false"}
+              onClick={() => setTab("general")}
+            >
+              General
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "network"}
+              className="seg-btn"
+              data-active={tab === "network" ? "true" : "false"}
+              onClick={() => setTab("network")}
+            >
+              Network
+            </button>
+          </div>
         </div>
 
-        <form onSubmit={handleSave}>
-          <div className="modal-body scroller">
-            <div className="setting-section-title">Network</div>
+        <form className="settings-clean-form" onSubmit={handleSave}>
+          {tab === "general" ? (
+            <div className="settings-clean-body">
+              <div className="setting-field">
+                <div className="setting-range-head">
+                  <label htmlFor="setting-temperature" className="setting-label">
+                    Temperature
+                  </label>
+                  <span className="setting-value">{temperature.toFixed(2)}</span>
+                </div>
+                <input
+                  id="setting-temperature"
+                  type="range"
+                  className="setting-range"
+                  min={0}
+                  max={1.5}
+                  step={0.05}
+                  value={temperature}
+                  onChange={(event) => setTemperature(Number(event.target.value))}
+                />
+              </div>
 
-            <div className="setting-field">
-              <label htmlFor="setting-primary-gateway" className="setting-label">
-                Primary IQ Gateway URL
-              </label>
-              <input
-                id="setting-primary-gateway"
-                type="url"
-                className="modal-input"
-                value={primaryGateway}
-                onChange={(event) => setPrimaryGateway(event.target.value)}
-                placeholder={DEFAULT_SETTINGS.primaryGateway}
-              />
+              <div className="setting-row-inline">
+                <div className="setting-info">
+                  <span className="setting-label">Context window</span>
+                  <span className="setting-desc">Applied on model load</span>
+                </div>
+                <div className="segmented-control" role="group" aria-label="Context size">
+                  {CONTEXT_OPTIONS.map((ctx) => (
+                    <button
+                      key={ctx}
+                      type="button"
+                      className="seg-btn"
+                      data-active={contextSize === ctx ? "true" : "false"}
+                      aria-pressed={contextSize === ctx}
+                      onClick={() => setContextSize(ctx)}
+                    >
+                      {ctx}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="setting-row-inline">
+                <div className="setting-info">
+                  <span className="setting-label">Max reply tokens</span>
+                  <span className="setting-desc">Output cap per turn</span>
+                </div>
+                <div className="segmented-control" role="group" aria-label="Max tokens">
+                  {MAX_TOKEN_OPTIONS.map((tok) => (
+                    <button
+                      key={tok}
+                      type="button"
+                      className="seg-btn"
+                      data-active={maxTokens === tok ? "true" : "false"}
+                      aria-pressed={maxTokens === tok}
+                      onClick={() => setMaxTokens(tok)}
+                    >
+                      {tok}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="setting-row-inline">
+                <div className="setting-info">
+                  <label htmlFor="setting-strict-sha256" className="setting-label">
+                    Verify SHA-256 before loading
+                  </label>
+                  <span className="setting-desc">Full hash check before model boot</span>
+                </div>
+                <button
+                  id="setting-strict-sha256"
+                  type="button"
+                  role="switch"
+                  aria-checked={strictSha256}
+                  className="toggle-switch"
+                  data-checked={strictSha256 ? "true" : "false"}
+                  onClick={() => setStrictSha256((prev) => !prev)}
+                >
+                  <span className="toggle-thumb" />
+                </button>
+              </div>
             </div>
-
-            <div className="setting-field">
-              <label htmlFor="setting-fallback-gateway" className="setting-label">
-                Fallback IQ Gateway URL
-              </label>
-              <input
-                id="setting-fallback-gateway"
-                type="url"
-                className="modal-input"
-                value={fallbackGateway}
-                onChange={(event) => setFallbackGateway(event.target.value)}
-                placeholder={DEFAULT_SETTINGS.fallbackGateway}
-              />
-            </div>
-
-            <div className="setting-field">
-              <label htmlFor="setting-solana-rpc" className="setting-label">
-                Solana RPC URL
-              </label>
-              <input
-                id="setting-solana-rpc"
-                type="url"
-                className="modal-input"
-                value={solanaRpcUrl}
-                onChange={(event) => setSolanaRpcUrl(event.target.value)}
-                placeholder={DEFAULT_SETTINGS.solanaRpcUrl}
-              />
-            </div>
-
-            <div className="setting-row-inline">
-              <div className="setting-info">
-                <label htmlFor="setting-strict-sha256" className="setting-label">
-                  Strict SHA-256 verification
+          ) : (
+            <div className="settings-clean-body">
+              <div className="setting-field">
+                <label htmlFor="setting-primary-gateway" className="setting-label">
+                  Primary gateway
                 </label>
-                <span className="setting-desc">
-                  Verify full file checksum before loading weights into memory
-                </span>
+                <input
+                  id="setting-primary-gateway"
+                  type="url"
+                  className="modal-input"
+                  value={primaryGateway}
+                  onChange={(event) => setPrimaryGateway(event.target.value)}
+                  placeholder={DEFAULT_SETTINGS.primaryGateway}
+                />
               </div>
-              <input
-                id="setting-strict-sha256"
-                type="checkbox"
-                checked={strictSha256}
-                onChange={(event) => setStrictSha256(event.target.checked)}
-              />
-            </div>
 
-            <div className="setting-divider" />
-            <div className="setting-section-title">Generation</div>
-
-            <div className="setting-field">
-              <div className="setting-range-head">
-                <label htmlFor="setting-temperature" className="setting-label">
-                  Temperature
+              <div className="setting-field">
+                <label htmlFor="setting-fallback-gateway" className="setting-label">
+                  Fallback gateway
                 </label>
-                <span className="setting-value">{temperature.toFixed(2)}</span>
+                <input
+                  id="setting-fallback-gateway"
+                  type="url"
+                  className="modal-input"
+                  value={fallbackGateway}
+                  onChange={(event) => setFallbackGateway(event.target.value)}
+                  placeholder={DEFAULT_SETTINGS.fallbackGateway}
+                />
               </div>
-              <input
-                id="setting-temperature"
-                type="range"
-                className="setting-range"
-                min={0}
-                max={1.5}
-                step={0.05}
-                value={temperature}
-                onChange={(event) => setTemperature(Number(event.target.value))}
-              />
-            </div>
 
-            <div className="setting-row-inline">
-              <div className="setting-info">
-                <span className="setting-label">Context size</span>
-                <span className="setting-desc">Applied when loading a model</span>
-              </div>
-              <div className="segmented-control" role="group" aria-label="Context size">
-                {CONTEXT_OPTIONS.map((ctx) => (
-                  <button
-                    key={ctx}
-                    type="button"
-                    className="seg-btn"
-                    data-active={contextSize === ctx ? "true" : "false"}
-                    aria-pressed={contextSize === ctx}
-                    onClick={() => setContextSize(ctx)}
-                  >
-                    {ctx}
-                  </button>
-                ))}
+              <div className="setting-field">
+                <label htmlFor="setting-solana-rpc" className="setting-label">
+                  Solana RPC
+                </label>
+                <input
+                  id="setting-solana-rpc"
+                  type="url"
+                  className="modal-input"
+                  value={solanaRpcUrl}
+                  onChange={(event) => setSolanaRpcUrl(event.target.value)}
+                  placeholder={DEFAULT_SETTINGS.solanaRpcUrl}
+                />
               </div>
             </div>
+          )}
 
-            <div className="setting-row-inline">
-              <div className="setting-info">
-                <span className="setting-label">Max response tokens</span>
-                <span className="setting-desc">Maximum length per reply</span>
-              </div>
-              <div className="segmented-control" role="group" aria-label="Max tokens">
-                {MAX_TOKEN_OPTIONS.map((tok) => (
-                  <button
-                    key={tok}
-                    type="button"
-                    className="seg-btn"
-                    data-active={maxTokens === tok ? "true" : "false"}
-                    aria-pressed={maxTokens === tok}
-                    onClick={() => setMaxTokens(tok)}
-                  >
-                    {tok}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="modal-footer modal-footer-between">
-            <button type="button" className="secondary-btn" onClick={handleReset}>
-              Reset to defaults
+          <div className="settings-clean-footer">
+            <button type="button" className="ghost-reset-btn" onClick={handleReset}>
+              Reset defaults
             </button>
-            <div className="modal-footer-right">
-              <button type="button" className="secondary-btn" onClick={onClose}>
-                Cancel
-              </button>
-              <button type="submit" className="primary-btn">
-                Save
-              </button>
-            </div>
+            <button type="submit" className="primary-btn">
+              Save
+            </button>
           </div>
         </form>
       </div>
