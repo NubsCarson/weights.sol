@@ -1059,6 +1059,26 @@ textarea:focus-visible {
   gap: 24px;
 }
 
+.model-switch-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.model-switch-divider::before,
+.model-switch-divider::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background-color: var(--border-subtle);
+}
+
 .msg-user-row {
   display: flex;
   flex-direction: column;

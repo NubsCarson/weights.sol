@@ -865,9 +865,72 @@ export function App() {
             </section>
           ) : (
             <section className="thread-view" aria-label="Conversation">
-              {activeChat.messages.map((msg) => (
-                <MessageView key={msg.id} message={msg} />
-              ))}
+              {(() => {
+                const items: React.ReactNode[] = [];
+                let lastAssistantModel: string | undefined;
+                for (let i = 0; i < activeChat.messages.length; i += 1) {
+                  const msg = activeChat.messages[i];
+                  const nextMsg = activeChat.messages[i + 1];
+                  if (
+                    msg.role === "user" &&
+                    nextMsg?.role === "assistant" &&
+                    nextMsg.modelName &&
+                    lastAssistantModel &&
+                    nextMsg.modelName !== lastAssistantModel
+                  ) {
+                    items.push(
+                      <div
+                        key={`switch-${nextMsg.id}`}
+                        className="model-switch-divider"
+                        role="separator"
+                        aria-label={`Switched to ${nextMsg.modelName}`}
+                      >
+                        <span>Switched to {nextMsg.modelName}</span>
+                      </div>,
+                    );
+                  } else if (
+                    msg.role === "assistant" &&
+                    msg.modelName &&
+                    lastAssistantModel &&
+                    msg.modelName !== lastAssistantModel &&
+                    activeChat.messages[i - 1]?.role !== "user"
+                  ) {
+                    items.push(
+                      <div
+                        key={`switch-${msg.id}`}
+                        className="model-switch-divider"
+                        role="separator"
+                        aria-label={`Switched to ${msg.modelName}`}
+                      >
+                        <span>Switched to {msg.modelName}</span>
+                      </div>,
+                    );
+                  }
+                  items.push(<MessageView key={msg.id} message={msg} />);
+                  if (msg.role === "assistant" && msg.modelName) {
+                    lastAssistantModel = msg.modelName;
+                  }
+                }
+                const currentModelName = selectedModel ? getModelShortName(selectedModel) : undefined;
+                if (
+                  !generating &&
+                  lastAssistantModel &&
+                  currentModelName &&
+                  currentModelName !== lastAssistantModel
+                ) {
+                  items.push(
+                    <div
+                      key={`switch-live-${currentModelName}`}
+                      className="model-switch-divider"
+                      role="separator"
+                      aria-label={`Switched to ${currentModelName}`}
+                    >
+                      <span>Switched to {currentModelName}</span>
+                    </div>,
+                  );
+                }
+                return items;
+              })()}
             </section>
           )}
         </main>
