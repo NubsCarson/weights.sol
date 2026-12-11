@@ -17,9 +17,11 @@ import {
   FileTextIcon,
   LightbulbIcon,
   MicIcon,
+  MicOffIcon,
   MoonIcon,
   PanelLeftIcon,
   PlusIcon,
+  SlidersIcon,
   SparkleIcon,
   SquarePenIcon,
   StopSquareIcon,
@@ -32,7 +34,12 @@ import { ModelPopover } from "./components/ModelPopover.tsx";
 import { OomModal } from "./components/OomModal.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
-import { VoiceModal, type VoiceTurnResult } from "./components/VoiceModal.tsx";
+import {
+  VoiceOrbDock,
+  VoiceSettingsPopover,
+  useVoiceSession,
+  type VoiceTurnResult,
+} from "./components/VoiceDock.tsx";
 import {
   BOARD_PDA,
   FOREVER_MAGNET_URL,
@@ -163,7 +170,8 @@ export function App() {
 
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
   const [boardModels, setBoardModels] = useState<readonly ModelEntry[]>([]);
   const [boardStatus, setBoardStatus] = useState("Checking Forever Magnet board...");
   const [syncingBoard, setSyncingBoard] = useState(false);
@@ -197,6 +205,8 @@ export function App() {
 
   const [chats, setChats] = useState<ChatThread[]>(() => loadSavedChats());
   const [activeChat, setActiveChat] = useState<ChatThread>(() => createChatThread());
+  const activeChatRef = useRef(activeChat);
+  activeChatRef.current = activeChat;
 
   const [promptInput, setPromptInput] = useState("");
   const [attachments, setAttachments] = useState<TextAttachment[]>([]);
@@ -571,7 +581,7 @@ export function App() {
     };
 
     const historyBefore = compactChatHistory(
-      activeChat.messages,
+      activeChatRef.current.messages,
       settings.contextSize,
       text.length,
     );
@@ -809,6 +819,16 @@ export function App() {
     }
   }
 
+  const voice = useVoiceSession({
+    active: voiceActive,
+    onRunVoiceTurn: handleRunVoiceTurn,
+  });
+
+  function handleEndVoice() {
+    setVoiceActive(false);
+    setVoiceSettingsOpen(false);
+  }
+
   const progressPct =
     loadProgress && loadProgress.total > 0
       ? Math.min(100, Math.round((loadProgress.loaded / loadProgress.total) * 100))
@@ -934,6 +954,34 @@ export function App() {
           </div>
 
           <div className="top-bar-right">
+            {voiceActive ? (
+              <div className="voice-settings-wrap">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  data-voice-settings-trigger="true"
+                  data-testid="btn-voice-settings"
+                  aria-expanded={voiceSettingsOpen}
+                  aria-haspopup="dialog"
+                  title="Voice settings"
+                  aria-label="Voice settings"
+                  onClick={() => setVoiceSettingsOpen((prev) => !prev)}
+                >
+                  <SlidersIcon size={17} />
+                </button>
+                <VoiceSettingsPopover
+                  open={voiceSettingsOpen}
+                  mode={voice.mode}
+                  neuralVoice={voice.neuralVoice}
+                  phase={voice.phase}
+                  metricsText={voice.metricsText}
+                  onChangeMode={(nextMode) => voice.setMode(nextMode)}
+                  onChangeNeuralVoice={(nextVoice) => voice.setNeuralVoice(nextVoice)}
+                  onSampleVoice={() => void voice.sampleVoice()}
+                  onClose={() => setVoiceSettingsOpen(false)}
+                />
+              </div>
+            ) : null}
             <button
               type="button"
               className="icon-btn"
@@ -992,7 +1040,7 @@ export function App() {
         ) : null}
 
         <main ref={viewportRef} className="chat-viewport scroller">
-          {isEmptyChat ? (
+          {isEmptyChat && !voiceActive ? (
             <section className="empty-state" aria-label="Welcome">
               <div className="hero-mark" aria-hidden="true">
                 <WeightsMarkIcon size={54} />
@@ -1074,11 +1122,34 @@ export function App() {
           )}
         </main>
 
-        <div className="composer-shell" data-centered={isEmptyChat ? "true" : "false"}>
+        <div className="composer-shell" data-centered={isEmptyChat && !voiceActive ? "true" : "false"}>
+          {voiceActive ? (
+            <VoiceOrbDock
+              phase={voice.phase}
+              muted={voice.muted}
+              orbLevel={voice.orbLevel}
+              mode={voice.mode}
+              loadProgress={voice.loadProgress}
+              interimText={voice.interimText}
+              voiceError={voice.voiceError}
+              speechDetected={voice.speechDetected}
+              onOrbClick={voice.handleOrbClick}
+              onSwitchToNeural={() => voice.setMode("neural")}
+            />
+          ) : null}
+
           <form
             className="composer-card"
             onSubmit={(event) => {
               event.preventDefault();
+              if (voiceActive) {
+                const typed = promptInput.trim();
+                if (typed) {
+                  setPromptInput("");
+                  voice.submitTypedVoicePrompt(typed);
+                }
+                return;
+              }
               void handleSendPrompt();
             }}
           >
@@ -1126,10 +1197,18 @@ export function App() {
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault();
+                    if (voiceActive) {
+                      const typed = promptInput.trim();
+                      if (typed) {
+                        setPromptInput("");
+                        voice.submitTypedVoicePrompt(typed);
+                      }
+                      return;
+                    }
                     void handleSendPrompt();
                   }
                 }}
-                placeholder="Ask anything"
+                placeholder={voiceActive ? "Type" : "Ask anything"}
                 autoComplete="off"
                 spellCheck
               />
@@ -1171,70 +1250,108 @@ export function App() {
                   <span className="live-speed-badge">{liveTokPerSec.toFixed(1)} tok/s</span>
                 ) : null}
 
-                {speechCtor && !generating ? (
-                  <button
-                    type="button"
-                    className="composer-icon-btn mic-btn"
-                    data-recording={dictating ? "true" : "false"}
-                    aria-pressed={dictating}
-                    title={dictating ? "Stop voice dictation" : "Dictate with microphone"}
-                    aria-label={dictating ? "Stop voice dictation" : "Dictate with microphone"}
-                    onClick={handleToggleDictation}
-                  >
-                    <MicIcon size={16} />
-                  </button>
-                ) : null}
-
-                {generating ? (
-                  <button
-                    type="button"
-                    className="send-btn"
-                    title="Stop generating"
-                    aria-label="Stop generating"
-                    onClick={handleStopGeneration}
-                  >
-                    <StopSquareIcon size={13} />
-                  </button>
-                ) : canSend ? (
+                {voiceActive ? (
                   <>
                     <button
                       type="button"
-                      className="composer-icon-btn"
-                      title="Voice mode (Voice A & B)"
-                      aria-label="Open voice mode"
-                      data-testid="btn-open-voice"
-                      onClick={() => setVoiceModalOpen(true)}
+                      className="composer-icon-btn voice-mic-toggle"
+                      data-muted={voice.muted ? "true" : "false"}
+                      title={voice.muted ? "Turn on microphone" : "Turn off microphone"}
+                      aria-label={voice.muted ? "Turn on microphone" : "Turn off microphone"}
+                      onClick={voice.toggleMute}
                     >
-                      <AudioLinesIcon size={16} />
+                      {voice.muted ? <MicOffIcon size={16} /> : <MicIcon size={16} />}
                     </button>
+                    {canSend ? (
+                      <button
+                        type="submit"
+                        className="send-btn"
+                        disabled={Boolean(loadingModelId) || generating}
+                        title="Send message"
+                        aria-label="Send message"
+                      >
+                        <ArrowUpIcon size={17} />
+                      </button>
+                    ) : null}
                     <button
-                      type="submit"
-                      className="send-btn"
-                      disabled={Boolean(loadingModelId)}
-                      title="Send message"
-                      aria-label="Send message"
+                      type="button"
+                      className="send-btn voice-end-circle-btn"
+                      data-testid="btn-end-voice"
+                      title="End voice"
+                      aria-label="End voice"
+                      onClick={handleEndVoice}
                     >
-                      <ArrowUpIcon size={17} />
+                      <CloseIcon size={16} />
                     </button>
                   </>
                 ) : (
-                  <button
-                    type="button"
-                    className="send-btn voice-primary-btn"
-                    disabled={Boolean(loadingModelId)}
-                    title="Voice mode (Voice A & B)"
-                    aria-label="Open voice mode"
-                    data-testid="btn-open-voice"
-                    onClick={() => setVoiceModalOpen(true)}
-                  >
-                    <AudioLinesIcon size={17} />
-                  </button>
+                  <>
+                    {speechCtor && !generating ? (
+                      <button
+                        type="button"
+                        className="composer-icon-btn mic-btn"
+                        data-recording={dictating ? "true" : "false"}
+                        aria-pressed={dictating}
+                        title={dictating ? "Stop voice dictation" : "Dictate"}
+                        aria-label={dictating ? "Stop voice dictation" : "Dictate"}
+                        onClick={handleToggleDictation}
+                      >
+                        <MicIcon size={16} />
+                      </button>
+                    ) : null}
+
+                    {generating ? (
+                      <button
+                        type="button"
+                        className="send-btn"
+                        title="Stop generating"
+                        aria-label="Stop generating"
+                        onClick={handleStopGeneration}
+                      >
+                        <StopSquareIcon size={13} />
+                      </button>
+                    ) : canSend ? (
+                      <>
+                        <button
+                          type="button"
+                          className="composer-icon-btn"
+                          title="Start Voice"
+                          aria-label="Start Voice"
+                          data-testid="btn-open-voice"
+                          onClick={() => setVoiceActive(true)}
+                        >
+                          <AudioLinesIcon size={16} />
+                        </button>
+                        <button
+                          type="submit"
+                          className="send-btn"
+                          disabled={Boolean(loadingModelId)}
+                          title="Send message"
+                          aria-label="Send message"
+                        >
+                          <ArrowUpIcon size={17} />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="send-btn voice-primary-btn"
+                        disabled={Boolean(loadingModelId)}
+                        title="Start Voice"
+                        aria-label="Start Voice"
+                        data-testid="btn-open-voice"
+                        onClick={() => setVoiceActive(true)}
+                      >
+                        <AudioLinesIcon size={17} />
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </div>
           </form>
 
-          {isEmptyChat ? (
+          {isEmptyChat && !voiceActive ? (
             <div className="suggestion-pills" aria-label="Suggested prompts">
               {STARTER_CHIPS.map((chip) => (
                 <button
@@ -1280,14 +1397,6 @@ export function App() {
         chat={pendingDeleteChat}
         onCancel={() => setPendingDeleteChat(null)}
         onConfirm={(chat) => handleConfirmDeleteChat(chat.id)}
-      />
-
-      <VoiceModal
-        open={voiceModalOpen}
-        activeModelName={activePickerLabel}
-        isModelLoaded={Boolean(loadedModel)}
-        onClose={() => setVoiceModalOpen(false)}
-        onRunVoiceTurn={handleRunVoiceTurn}
       />
 
       <SettingsModal

@@ -32,6 +32,54 @@ export function cleanTextForVoice(input: string): string {
     .trim();
 }
 
+export function splitVoiceSentences(input: string): string[] {
+  const cleaned = cleanTextForVoice(input);
+  if (!cleaned) return [];
+  const raw = cleaned.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [cleaned];
+  const merged: string[] = [];
+  for (const part of raw) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (merged.length > 0 && trimmed.length < 24 && merged[merged.length - 1].length < 110) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${trimmed}`;
+    } else {
+      merged.push(trimmed);
+    }
+  }
+  return merged;
+}
+
+const WHISPER_SILENCE_HALLUCINATIONS = new Set([
+  "you",
+  "you.",
+  "thank you",
+  "thank you.",
+  "thanks.",
+  "thanks for watching",
+  "thanks for watching.",
+  "bye.",
+  "bye",
+  "okay.",
+  "hmm.",
+  "uh",
+  "um",
+  ".",
+  "...",
+]);
+
+export function isLikelyWhisperHallucination(text: string, peakRms: number): boolean {
+  const normalized = text
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\([^)]*\)/g, "")
+    .trim()
+    .toLowerCase();
+  if (!normalized || normalized.length < 2) return true;
+  if (peakRms < 0.045 && WHISPER_SILENCE_HALLUCINATIONS.has(normalized)) {
+    return true;
+  }
+  return false;
+}
+
 export async function decodeAudioBlobTo16kMono(blob: Blob): Promise<Float32Array> {
   const buffer = await blob.arrayBuffer();
   const AudioCtx =
