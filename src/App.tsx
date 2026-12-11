@@ -143,7 +143,9 @@ export function App() {
   const abortGenRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [showScrollDown, setShowScrollDown] = useState(false);
 
   const isLocalPreview =
     typeof window !== "undefined" && isLoopbackHost(window.location.hostname);
@@ -251,11 +253,34 @@ export function App() {
     };
   }, []);
 
+  function handleViewportScroll() {
+    const el = viewportRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distanceFromBottom < 72;
+    setShowScrollDown(distanceFromBottom > 140);
+  }
+
+  function scrollToBottom(smooth = true) {
+    const el = viewportRef.current;
+    if (!el) return;
+    stickToBottomRef.current = true;
+    setShowScrollDown(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  }
+
   useEffect(() => {
     const el = viewportRef.current;
     if (!el || activeChat.messages.length === 0) return;
-    el.scrollTop = el.scrollHeight;
+    if (stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [activeChat.messages]);
+
+  useEffect(() => {
+    stickToBottomRef.current = true;
+    setShowScrollDown(false);
+  }, [activeChat.id]);
 
   function commitActiveThread(updater: (prev: ChatThread) => ChatThread) {
     setActiveChat((prev) => {
@@ -620,6 +645,8 @@ export function App() {
     }
 
     setRuntimeError(null);
+    stickToBottomRef.current = true;
+    setShowScrollDown(false);
 
     // Ensure a model is loaded before generating
     let targetModel = loadedModel;
@@ -970,7 +997,11 @@ export function App() {
           </div>
         ) : null}
 
-        <main ref={viewportRef} className="chat-viewport scroller">
+        <main
+          ref={viewportRef}
+          className="chat-viewport scroller"
+          onScroll={handleViewportScroll}
+        >
           {isEmptyChat && !voiceActive ? (
             <section className="empty-state" aria-label="Welcome">
               <div className="hero-mark" aria-hidden="true">
@@ -1054,6 +1085,18 @@ export function App() {
         </main>
 
         <div className="composer-shell" data-centered={isEmptyChat && !voiceActive ? "true" : "false"}>
+          {showScrollDown && !isEmptyChat && !voiceActive ? (
+            <button
+              type="button"
+              className="scroll-bottom-btn"
+              title="Scroll to bottom"
+              aria-label="Scroll to bottom"
+              onClick={() => scrollToBottom(true)}
+            >
+              <ChevronDownIcon size={17} />
+            </button>
+          ) : null}
+
           {voiceActive ? (
             <VoiceOrbDock
               phase={voice.phase}
