@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ACCEPTED_FILE_INPUT,
   buildPromptWithAttachments,
+  compactChatHistory,
   isAcceptedTextFilename,
   type TextAttachment,
 } from "./attachments.ts";
@@ -407,8 +408,12 @@ export function App() {
         rejected.push(file.name);
         continue;
       }
-      if (file.size > 512 * 1024) {
-        rejected.push(`${file.name} (>512 KiB)`);
+      const maxFileBytes =
+        file.name.toLowerCase().endsWith(".html") || file.name.toLowerCase().endsWith(".htm")
+          ? 4 * 1024 * 1024
+          : 512 * 1024;
+      if (file.size > maxFileBytes) {
+        rejected.push(`${file.name} (too large)`);
         continue;
       }
       try {
@@ -569,7 +574,11 @@ export function App() {
       modelName: getModelShortName(targetModel),
     };
 
-    const historyBefore = activeChat.messages.slice(-8);
+    const historyBefore = compactChatHistory(
+      activeChat.messages,
+      settings.contextSize,
+      modelPrompt.length,
+    );
 
     commitActiveThread((prev) => ({
       ...prev,
@@ -587,13 +596,16 @@ export function App() {
 
     const useThinking = Boolean(targetModel.supportsThinking) && thinkingEnabled;
     const effectiveMaxTokens = useThinking
-      ? Math.max(settings.maxTokens, 1024)
+      ? Math.max(settings.maxTokens, 1536)
       : settings.maxTokens;
+    const activeSystemPrompt = useThinking
+      ? `${SYSTEM_PROMPT} Keep your internal thinking brief (2 to 4 concise sentences) before writing a clear final answer.`
+      : SYSTEM_PROMPT;
 
     try {
       const result = await engineRef.current!.generateReply({
         messages: [
-          { role: "system", content: SYSTEM_PROMPT },
+          { role: "system", content: activeSystemPrompt },
           ...historyBefore.map((m) => ({ role: m.role, content: m.content })),
           { role: "user", content: modelPrompt },
         ],
