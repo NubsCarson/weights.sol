@@ -290,7 +290,7 @@ export function MessageView({ message }: MessageViewProps) {
     <article className="msg-assistant-row" data-role="assistant">
       <div className="msg-assistant-layout">
         <div className="assistant-avatar" aria-hidden="true">
-          <WeightsMarkIcon size={16} />
+          <WeightsMarkIcon size={24} />
         </div>
         <div className="msg-assistant-body">
           {hasThinking ? (

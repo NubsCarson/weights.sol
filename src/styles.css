@@ -247,7 +247,7 @@ textarea:focus-visible {
   align-items: center;
   justify-content: space-between;
   height: var(--header-height);
-  padding: 0 10px 0 12px;
+  padding: 0 10px 0 8px;
   flex-shrink: 0;
 }
 
@@ -275,8 +275,28 @@ textarea:focus-visible {
   border-radius: 8px;
 }
 
-.logo-btn {
+.sidebar-brand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
   color: var(--text-primary);
+  transition: background-color 120ms ease;
+}
+
+.sidebar-brand-btn:hover {
+  background-color: var(--bg-hover);
+}
+
+.sidebar-brand-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1;
 }
 
 .sidebar-actions {
@@ -1134,12 +1154,12 @@ textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   margin-top: 1px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-sidebar);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   color: var(--text-primary);
   flex-shrink: 0;
 }
@@ -1665,6 +1685,10 @@ textarea:focus-visible {
   overflow: hidden;
 }
 
+.modal-confirm {
+  width: min(400px, 100%);
+}
+
 .modal-settings {
   width: min(500px, 100%);
   max-height: calc(100dvh - 32px);
@@ -1807,7 +1831,8 @@ textarea:focus-visible {
 }
 
 .primary-btn,
-.secondary-btn {
+.secondary-btn,
+.danger-btn {
   padding: 8px 16px;
   border-radius: 999px;
   font-size: 13.5px;
@@ -1822,6 +1847,16 @@ textarea:focus-visible {
 
 .primary-btn:hover {
   opacity: 0.88;
+}
+
+.danger-btn {
+  border: 0;
+  background-color: #dc2626;
+  color: #ffffff;
+}
+
+.danger-btn:hover {
+  background-color: #b91c1c;
 }
 
 .secondary-btn {

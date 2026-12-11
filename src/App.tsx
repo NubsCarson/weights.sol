@@ -25,6 +25,7 @@ import {
   SunIcon,
   WeightsMarkIcon,
 } from "./components/Icons.tsx";
+import { DeleteChatModal } from "./components/DeleteChatModal.tsx";
 import { MessageView } from "./components/MessageView.tsx";
 import { ModelPopover } from "./components/ModelPopover.tsx";
 import { OomModal } from "./components/OomModal.tsx";
@@ -180,6 +181,7 @@ export function App() {
   const [loadProgress, setLoadProgress] = useState<LoadProgressEvent | null>(null);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [pendingOomModel, setPendingOomModel] = useState<ModelEntry | null>(null);
+  const [pendingDeleteChat, setPendingDeleteChat] = useState<ChatThread | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobileViewport());
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
@@ -501,11 +503,19 @@ export function App() {
     setActiveChat((prev) => (prev.id === chatId ? { ...prev, title: nextTitle } : prev));
   }
 
-  function handleDeleteChat(chatId: string) {
+  function handleRequestDeleteChat(chatId: string) {
+    const found = chats.find((c) => c.id === chatId) ?? null;
+    if (found) {
+      setPendingDeleteChat(found);
+    }
+  }
+
+  function handleConfirmDeleteChat(chatId: string) {
     setChats((prev) => deleteChatThread(prev, chatId));
     if (activeChat.id === chatId) {
       setActiveChat(createChatThread(selectedModel.id));
     }
+    setPendingDeleteChat(null);
   }
 
   function handleStopGeneration() {
@@ -699,7 +709,7 @@ export function App() {
         onNewChat={handleNewChat}
         onSelectChat={handleSelectChat}
         onRenameChat={handleRenameChat}
-        onDeleteChat={handleDeleteChat}
+        onDeleteChat={handleRequestDeleteChat}
         onOpenSettings={() => {
           setSettingsOpen(true);
           if (isMobileViewport()) setSidebarOpen(false);
@@ -1112,6 +1122,12 @@ export function App() {
           setPendingOomModel(null);
           requestLoadModel(model, true);
         }}
+      />
+
+      <DeleteChatModal
+        chat={pendingDeleteChat}
+        onCancel={() => setPendingDeleteChat(null)}
+        onConfirm={(chat) => handleConfirmDeleteChat(chat.id)}
       />
 
       <SettingsModal

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FOREVER_MAGNET_URL } from "../config.ts";
+import { FOREVER_MAGNET_URL, SITE_DOMAIN } from "../config.ts";
 import type { ChatThread } from "../types.ts";
 import {
   CheckIcon,
@@ -56,12 +56,13 @@ export function Sidebar({
       <div className="sidebar-top">
         <button
           type="button"
-          className="icon-btn logo-btn"
+          className="sidebar-brand-btn"
           title="New chat"
-          aria-label="New chat"
+          aria-label={`${SITE_DOMAIN} - New chat`}
           onClick={onNewChat}
         >
-          <WeightsMarkIcon size={21} />
+          <WeightsMarkIcon size={22} />
+          <span className="sidebar-brand-name">{SITE_DOMAIN}</span>
         </button>
         <button
           type="button"
