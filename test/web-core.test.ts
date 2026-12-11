@@ -249,9 +249,9 @@ describe("weights.sol core logic", () => {
 
   it("gates Thinking support per model and clamps text/code attachments cleanly", () => {
     const lfm = VERIFIED_MODELS.find((m) => m.id === "lfm2-350m-q4-k-m");
-    const qwen2b = VERIFIED_MODELS.find((m) => m.id === "qwen3.5-2b-q4-k-m");
+    const qwen08b = VERIFIED_MODELS.find((m) => m.id === "huihui-qwen3.5-0.8b-abliterated-q4-k-m");
     expect(lfm?.supportsThinking).toBe(false);
-    expect(qwen2b?.supportsThinking).toBe(true);
+    expect(qwen08b?.supportsThinking).toBe(true);
 
     expect(isAcceptedTextFilename("notes.md")).toBe(true);
     expect(isAcceptedTextFilename("program.rs")).toBe(true);
@@ -277,8 +277,16 @@ describe("weights.sol core logic", () => {
   });
 
   it("builds exact Forever Magnet ?id= deep links and /media/ model URLs", () => {
-    const baseModel = VERIFIED_MODELS[0];
+    const baseModel = {
+      ...VERIFIED_MODELS[0],
+      manifestSig: undefined,
+      sourceSig: undefined,
+      infoHash: undefined,
+    };
     expect(getForeverMagnetLink(baseModel)).toBe("https://forevermagnet.sol.site/");
+    expect(getForeverMagnetLink(VERIFIED_MODELS[0])).toBe(
+      `https://forevermagnet.sol.site/?id=${VERIFIED_MODELS[0].manifestSig}`,
+    );
 
     expect(
       getForeverMagnetLink({
