@@ -1017,7 +1017,11 @@ export function App() {
           ) : null}
 
           <p className="composer-disclaimer">
-            Models run locally on your device. No account or server required. Stored on Solana via{" "}
+            Runs locally on your device. Open weights indexed on{" "}
+            <a href={FOREVER_MAGNET_URL} target="_blank" rel="noopener noreferrer">
+              Forever Magnet
+            </a>{" "}
+            and stored on Solana via{" "}
             <a href={IQLABS_URL} target="_blank" rel="noopener noreferrer">
               IQLabs
             </a>
