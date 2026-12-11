@@ -1246,27 +1246,15 @@ export function App() {
                         <StopSquareIcon size={13} />
                       </button>
                     ) : canSend ? (
-                      <>
-                        <button
-                          type="button"
-                          className="composer-icon-btn"
-                          title="Start Voice"
-                          aria-label="Start Voice"
-                          data-testid="btn-open-voice"
-                          onClick={() => setVoiceActive(true)}
-                        >
-                          <AudioLinesIcon size={16} />
-                        </button>
-                        <button
-                          type="submit"
-                          className="send-btn"
-                          disabled={Boolean(loadingModelId)}
-                          title="Send message"
-                          aria-label="Send message"
-                        >
-                          <ArrowUpIcon size={17} />
-                        </button>
-                      </>
+                      <button
+                        type="submit"
+                        className="send-btn"
+                        disabled={Boolean(loadingModelId)}
+                        title="Send message"
+                        aria-label="Send message"
+                      >
+                        <ArrowUpIcon size={17} />
+                      </button>
                     ) : (
                       <button
                         type="button"
