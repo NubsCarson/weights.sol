@@ -69,6 +69,10 @@ import {
   syncForeverMagnetBoard,
 } from "./forever-magnet.ts";
 import type { ChatMessage, ChatThread, ModelEntry } from "./types.ts";
+import {
+  getSpeechRecognitionCtor,
+  isSpeechSynthesisSupported,
+} from "./voice-engine.ts";
 import { BrowserWeightEngine, type LoadProgressEvent } from "./wllama-engine.ts";
 
 const SYSTEM_PROMPT =
@@ -100,41 +104,6 @@ const STARTER_CHIPS = [
 
 function isMobileViewport(): boolean {
   return typeof window !== "undefined" && window.innerWidth <= 820;
-}
-
-interface SpeechRecognitionAlternativeLike {
-  readonly transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  readonly isFinal: boolean;
-  readonly [index: number]: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionEventLike {
-  readonly results: ArrayLike<SpeechRecognitionResultLike>;
-}
-
-interface SpeechRecognitionInstanceLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === "undefined") return null;
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
 export function App() {
@@ -195,9 +164,11 @@ export function App() {
   const [generating, setGenerating] = useState(false);
   const [liveTokPerSec, setLiveTokPerSec] = useState(0);
 
-  const canDictate =
-    typeof window !== "undefined" &&
-    (Boolean(navigator.mediaDevices?.getUserMedia) || Boolean(getSpeechRecognitionCtor()));
+  const canDictate = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
+  const canVoiceMode = useMemo(
+    () => Boolean(getSpeechRecognitionCtor()) && isSpeechSynthesisSupported(),
+    [],
+  );
 
   const allModels = useMemo(() => {
     const map = new Map<string, ModelEntry>();
@@ -928,12 +899,10 @@ export function App() {
                 </button>
                 <VoiceSettingsPopover
                   open={voiceSettingsOpen}
-                  mode={voice.mode}
-                  neuralVoice={voice.neuralVoice}
+                  voices={voice.availableVoices}
+                  selectedVoiceUri={voice.selectedVoiceUri}
                   phase={voice.phase}
-                  metricsText={voice.metricsText}
-                  onChangeMode={(nextMode) => voice.setMode(nextMode)}
-                  onChangeNeuralVoice={(nextVoice) => voice.setNeuralVoice(nextVoice)}
+                  onChangeVoiceUri={(uri) => voice.setSelectedVoiceUri(uri)}
                   onSampleVoice={() => void voice.sampleVoice()}
                   onClose={() => setVoiceSettingsOpen(false)}
                 />
@@ -1102,13 +1071,9 @@ export function App() {
               phase={voice.phase}
               muted={voice.muted}
               orbLevel={voice.orbLevel}
-              mode={voice.mode}
-              loadProgress={voice.loadProgress}
               interimText={voice.interimText}
               voiceError={voice.voiceError}
-              speechDetected={voice.speechDetected}
               onOrbClick={voice.handleOrbClick}
-              onSwitchToNeural={() => voice.setMode("neural")}
             />
           ) : null}
 
@@ -1298,7 +1263,7 @@ export function App() {
                       >
                         <ArrowUpIcon size={17} />
                       </button>
-                    ) : (
+                    ) : canVoiceMode ? (
                       <button
                         type="button"
                         className="send-btn voice-primary-btn"
@@ -1309,6 +1274,17 @@ export function App() {
                         onClick={() => setVoiceActive(true)}
                       >
                         <AudioLinesIcon size={17} />
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        className="send-btn"
+                        data-empty="true"
+                        disabled
+                        title="Send message"
+                        aria-label="Send message"
+                      >
+                        <ArrowUpIcon size={17} />
                       </button>
                     )}
                   </>

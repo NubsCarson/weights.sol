@@ -20,10 +20,8 @@
     "test": "npm run test:web && npm run test:plugin"
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.3.2",
     "@wllama/wllama": "4.0.0",
     "@wllama/wllama-compat": "4.0.0",
-    "kokoro-js": "^1.2.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
