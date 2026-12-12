@@ -31,7 +31,7 @@ All V1 artifacts are permanently inscribed on Solana mainnet (`txv1`) and stream
 
 ### On-Chain Site Source (IQ Git)
 
-- **IQ Git repo (`weights.sol.site`) tree sig:** `5vhmgqrRj8uxes9wDJV7o4B21S2GpmR2BuyRHrdraYgzr3f7NNx4isthdaF9dukhHeLNDsXuZ9UQPipMw6zErBUo`
+- **IQ Git repo (`weights.sol.site`) tree sig:** `4LuucP6ZakB5uzZqrsF5McKGQMR47xYTEd8TGpsEQgY8xhkbttePyvv1SSeokdt3pcpGxpaPNugKGhKjbZuXTUbQ`
 
 ## Offline Verification (`curl` + `shasum`)
 
