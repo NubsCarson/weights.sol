@@ -190,7 +190,7 @@ describe("weights.sol core logic", () => {
 
   it("manages local chat threads (create, upsert, rename, delete)", () => {
     const first = {
-      ...createChatThread("qwen3.5-2b-q4-k-m"),
+      ...createChatThread("huihui-qwen3.5-0.8b-abliterated-q4-k-m"),
       title: deriveChatTitle("Explain Solana in 1 sentence."),
       messages: [
         {

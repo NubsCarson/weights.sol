@@ -44,7 +44,7 @@ export function OomModal({
             the 350 MiB mobile browser memory limit and may reload the tab on phones.
           </p>
           <p className="modal-copy muted">
-            For smooth phone chat, pick LFM2 350M or SmolLM2 360M instead.
+            For smooth phone chat, pick LFM2 350M instead.
           </p>
         </div>
 

@@ -102,9 +102,8 @@ export function HowItWorksModal({
             <div className="guide-row-text">
               <strong>Phones, desktops &amp; CLI</strong>
               <span>
-                Pick <strong>LFM2 350M</strong> on phones, <strong>LFM2.5 1.2B</strong> or{" "}
-                <strong>Qwen3.5 2B</strong> on laptops, or copy the CLI command for{" "}
-                <code>llama.cpp</code>.
+                Pick <strong>LFM2 350M</strong> on phones, <strong>Qwen3.5 0.8B</strong> on
+                laptops, or copy the CLI command for <code>llama.cpp</code>.
               </span>
             </div>
           </li>

@@ -11,7 +11,7 @@ export function createStarterChats(): ChatThread[] {
     {
       id: "starter-trace-act",
       title: "You cannot KYC math (TRACE Act)",
-      modelId: "lfm2.5-1.2b-instruct-q4-k-m",
+      modelId: "huihui-qwen3.5-0.8b-abliterated-q4-k-m",
       createdAt: base,
       updatedAt: base + 3000,
       messages: [
@@ -24,7 +24,7 @@ export function createStarterChats(): ChatThread[] {
         {
           id: "starter-trace-a1",
           role: "assistant",
-          modelName: "LFM2.5 1.2B",
+          modelName: "Qwen3.5 0.8B Uncensored",
           tokensPerSecond: 119.0,
           createdAt: base + 1000,
           content: [
@@ -81,7 +81,7 @@ export function createStarterChats(): ChatThread[] {
     {
       id: "starter-offline-cli",
       title: "Pull & verify weights offline (CLI)",
-      modelId: "qwen3.5-2b-q4-k-m",
+      modelId: "huihui-qwen3.5-0.8b-abliterated-q4-k-m",
       createdAt: base - 120000,
       updatedAt: base - 118000,
       messages: [
@@ -94,7 +94,7 @@ export function createStarterChats(): ChatThread[] {
         {
           id: "starter-cli-a1",
           role: "assistant",
-          modelName: "Qwen3.5 2B",
+          modelName: "Qwen3.5 0.8B Uncensored",
           tokensPerSecond: 70.1,
           createdAt: base - 118000,
           content: [
