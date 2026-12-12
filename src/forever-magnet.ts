@@ -6,7 +6,7 @@ import {
   MOBILE_SAFE_MAX_BYTES,
   VERIFIED_MODELS,
 } from "./config.ts";
-import type { BoardSyncResult, DeviceCompatibility, ModelEntry } from "./types.ts";
+import type { ModelEntry } from "./types.ts";
 
 const SOLANA_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,96}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
@@ -25,7 +25,11 @@ export function isValidInfoHash(value: unknown): value is string {
   return typeof value === "string" && INFOHASH_HEX_RE.test(value.trim());
 }
 
-export function getDeviceCompatibility(bytes: number): DeviceCompatibility {
+export function normalizeBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+export function getDeviceCompatibility(bytes: number): "phone-desktop" | "desktop-recommended" {
   if (bytes > 0 && bytes <= MOBILE_SAFE_MAX_BYTES) {
     return "phone-desktop";
   }
@@ -55,7 +59,7 @@ export function resolveModelUrl(
   gateway = DEFAULT_GATEWAY,
   preferLocal = false,
 ): string | null {
-  const cleanGateway = gateway.replace(/\/+$/, "");
+  const cleanGateway = normalizeBaseUrl(gateway);
   if (preferLocal && model.localPath) {
     return model.localPath;
   }
@@ -69,7 +73,7 @@ export function resolveModelUrl(
 }
 
 export function getForeverMagnetLink(model: ModelEntry): string {
-  const base = FOREVER_MAGNET_URL.replace(/\/+$/, "");
+  const base = normalizeBaseUrl(FOREVER_MAGNET_URL);
   if (model.manifestSig && isValidSignature(model.manifestSig)) {
     return `${base}/?id=${encodeURIComponent(model.manifestSig.trim())}`;
   }
@@ -102,24 +106,22 @@ function decodeBase64Utf8(encoded: string): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
-interface RawManifestCandidate {
-  readonly version?: unknown;
-  readonly name?: unknown;
-  readonly bytes?: unknown;
-  readonly sha256?: unknown;
-  readonly sourceSig?: unknown;
-  readonly summary?: unknown;
-  readonly torrent?: {
-    readonly info_hash?: unknown;
-  };
-}
-
 export function parseForeverMagnetGgufManifest(
   manifestSig: string,
   raw: unknown,
 ): ModelEntry | null {
   if (!raw || typeof raw !== "object") return null;
-  const record = raw as RawManifestCandidate;
+  const record = raw as {
+    readonly version?: unknown;
+    readonly name?: unknown;
+    readonly bytes?: unknown;
+    readonly sha256?: unknown;
+    readonly sourceSig?: unknown;
+    readonly summary?: unknown;
+    readonly torrent?: {
+      readonly info_hash?: unknown;
+    };
+  };
   if (typeof record.name !== "string" || !record.name.toLowerCase().endsWith(".gguf")) {
     return null;
   }
@@ -276,7 +278,7 @@ async function fetchBoardSource(
   totalCount: number;
 } | null> {
   for (const rawGateway of gateways) {
-    const gateway = rawGateway.replace(/\/+$/, "");
+    const gateway = normalizeBaseUrl(rawGateway);
 
     // Primary endpoint: /table/<boardPda>/rows
     try {
@@ -368,7 +370,12 @@ export async function syncForeverMagnetBoard(options?: {
   boardPda?: string;
   limit?: number;
   signal?: AbortSignal;
-}): Promise<BoardSyncResult> {
+}): Promise<{
+  readonly models: readonly ModelEntry[];
+  readonly gatewayUsed: string;
+  readonly totalSignatures: number;
+  readonly error?: string;
+}> {
   const gateways = options?.gateways ?? [DEFAULT_GATEWAY, FALLBACK_GATEWAY];
   const boardPda = options?.boardPda ?? BOARD_PDA;
   const limit = options?.limit ?? 30;
@@ -439,6 +446,25 @@ export function mergeCatalogWithBoard(
   return { verified, community };
 }
 
+export function createDirectSigModel(signature: string): ModelEntry {
+  const clean = signature.trim();
+  return {
+    id: `direct-${clean.slice(0, 12)}`,
+    name: `${clean.slice(0, 10)}.gguf`,
+    displayName: `On-Chain (${clean.slice(0, 8)}...${clean.slice(-6)})`,
+    shortName: `Sig ${clean.slice(0, 6)}...`,
+    family: "Direct Solana Signature",
+    quantization: "GGUF",
+    bytes: 0,
+    sha256: "",
+    verified: false,
+    origin: "direct",
+    summary: "Loaded directly from Solana transaction signature.",
+    sourceSig: clean,
+    manifestSig: clean,
+  };
+}
+
 export function parseDeepLinkModel(
   search: string,
   curated: readonly ModelEntry[],
@@ -446,25 +472,11 @@ export function parseDeepLinkModel(
   const params = new URLSearchParams(search);
   const sig = params.get("sig")?.trim();
   if (sig && isValidSignature(sig)) {
-    return {
-      id: `direct-${sig.slice(0, 12)}`,
-      name: `${sig.slice(0, 10)}.gguf`,
-      displayName: `On-Chain (${sig.slice(0, 8)}...${sig.slice(-6)})`,
-      shortName: `Sig ${sig.slice(0, 6)}...`,
-      family: "Direct Solana Signature",
-      quantization: "GGUF",
-      bytes: 0,
-      sha256: "",
-      verified: false,
-      origin: "direct",
-      summary: "Loaded via ?sig= query parameter from Forever Magnet or IQ Gateway.",
-      sourceSig: sig,
-      manifestSig: sig,
-    };
+    return createDirectSigModel(sig);
   }
 
   const localName = params.get("local")?.trim();
-  if (localName && SAFE_LOCAL_NAME_RE.test(localName)) {
+  if (localName && !localName.includes("..") && SAFE_LOCAL_NAME_RE.test(localName)) {
     const matched = curated.find((item) => item.name.toLowerCase() === localName.toLowerCase());
     if (matched) return matched;
     return {

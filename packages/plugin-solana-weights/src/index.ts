@@ -79,28 +79,27 @@ export function createSolanaWeightsPlugin(
     return cachedDownload.filePath;
   }
 
-  function buildHandler(): ModelHandler {
-    return async (runtime: IAgentRuntime, params: GenerateTextParams): Promise<string> => {
-      const modelPath = await ensureModelPath(runtime);
-      const backend = (pluginConfig.backend ??
-        readSetting(runtime, runtimeSettings, "SOLANA_INFERENCE_BACKEND") ??
-        "llama-cpp") as InferenceBackend;
-      const adapter = resolveInferenceAdapter({
-        backend,
-        llamaServerUrl:
-          pluginConfig.llamaServerUrl ??
-          readSetting(runtime, runtimeSettings, "SOLANA_LLAMA_SERVER_URL"),
-        ollamaUrl:
-          pluginConfig.ollamaUrl ?? readSetting(runtime, runtimeSettings, "SOLANA_OLLAMA_URL"),
-        ollamaModel:
-          pluginConfig.ollamaModel ?? readSetting(runtime, runtimeSettings, "SOLANA_OLLAMA_MODEL"),
-        adapter: pluginConfig.adapter,
-      });
-      return adapter.generate(modelPath, params);
-    };
-  }
-
-  const handler = buildHandler();
+  const handler: ModelHandler = async (
+    runtime: IAgentRuntime,
+    params: GenerateTextParams,
+  ): Promise<string> => {
+    const modelPath = await ensureModelPath(runtime);
+    const backend = (pluginConfig.backend ??
+      readSetting(runtime, runtimeSettings, "SOLANA_INFERENCE_BACKEND") ??
+      "llama-cpp") as InferenceBackend;
+    const adapter = resolveInferenceAdapter({
+      backend,
+      llamaServerUrl:
+        pluginConfig.llamaServerUrl ??
+        readSetting(runtime, runtimeSettings, "SOLANA_LLAMA_SERVER_URL"),
+      ollamaUrl:
+        pluginConfig.ollamaUrl ?? readSetting(runtime, runtimeSettings, "SOLANA_OLLAMA_URL"),
+      ollamaModel:
+        pluginConfig.ollamaModel ?? readSetting(runtime, runtimeSettings, "SOLANA_OLLAMA_MODEL"),
+      adapter: pluginConfig.adapter,
+    });
+    return adapter.generate(modelPath, params);
+  };
 
   return {
     name: "plugin-solana-weights",

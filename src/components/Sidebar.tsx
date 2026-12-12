@@ -12,17 +12,6 @@ import {
   WeightsMarkIcon,
 } from "./Icons.tsx";
 
-interface SidebarProps {
-  readonly chats: readonly ChatThread[];
-  readonly activeChatId: string;
-  readonly onNewChat: () => void;
-  readonly onSelectChat: (chatId: string) => void;
-  readonly onRenameChat: (chatId: string, title: string) => void;
-  readonly onDeleteChat: (chatId: string) => void;
-  readonly onOpenSettings: () => void;
-  readonly onCloseSidebar: () => void;
-}
-
 export function Sidebar({
   chats,
   activeChatId,
@@ -32,7 +21,16 @@ export function Sidebar({
   onDeleteChat,
   onOpenSettings,
   onCloseSidebar,
-}: SidebarProps) {
+}: {
+  readonly chats: readonly ChatThread[];
+  readonly activeChatId: string;
+  readonly onNewChat: () => void;
+  readonly onSelectChat: (chatId: string) => void;
+  readonly onRenameChat: (chatId: string, title: string) => void;
+  readonly onDeleteChat: (chatId: string) => void;
+  readonly onOpenSettings: () => void;
+  readonly onCloseSidebar: () => void;
+}) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
 

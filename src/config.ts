@@ -1,8 +1,6 @@
 import type { ModelEntry } from "./types.ts";
 
-export const BRAND_NAME = "Weights";
 export const SITE_DOMAIN = "weights.sol";
-export const SITE_HOST = "weights.sol.site";
 export const FOREVER_MAGNET_URL = "https://forevermagnet.sol.site";
 export const IQLABS_URL = "https://iqlabs.dev";
 export const ONCHAIN_SOURCE_URL =

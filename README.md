@@ -83,7 +83,7 @@ npm run preview
 
 ## Configuration
 
-Edit `src/config.ts` to configure `SITE_DOMAIN`, `SITE_HOST`, source links (`ONCHAIN_SOURCE_URL`, `GITHUB_SOURCE_URL`), gateways, `BOARD_PDA`, `VERIFIED_MODELS`, or on-chain WASM signatures (`WLLAMA_WASM_SIG`, `WLLAMA_COMPAT_WASM_SIG`).
+Edit `src/config.ts` to configure `SITE_DOMAIN`, source links (`ONCHAIN_SOURCE_URL`, `GITHUB_SOURCE_URL`), gateways, `BOARD_PDA`, `VERIFIED_MODELS`, or on-chain WASM signatures (`WLLAMA_WASM_SIG`, `WLLAMA_COMPAT_WASM_SIG`).
 
 ## License
 

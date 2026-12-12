@@ -1,24 +1,17 @@
-import { useEffect } from "react";
 import type { ChatThread } from "../types.ts";
 import { CloseIcon } from "./Icons.tsx";
+import { useEscapeKey } from "./useEscapeKey.ts";
 
-interface DeleteChatModalProps {
+export function DeleteChatModal({
+  chat,
+  onCancel,
+  onConfirm,
+}: {
   readonly chat: ChatThread | null;
   readonly onCancel: () => void;
   readonly onConfirm: (chat: ChatThread) => void;
-}
-
-export function DeleteChatModal({ chat, onCancel, onConfirm }: DeleteChatModalProps) {
-  useEffect(() => {
-    if (!chat) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        onCancel();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [chat, onCancel]);
+}) {
+  useEscapeKey(Boolean(chat), onCancel);
 
   if (!chat) return null;
 

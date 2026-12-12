@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import {
   FOREVER_MAGNET_URL,
   GITHUB_SOURCE_URL,
@@ -14,23 +13,16 @@ import {
   TerminalIcon,
   WeightsMarkIcon,
 } from "./Icons.tsx";
+import { useEscapeKey } from "./useEscapeKey.ts";
 
-interface HowItWorksModalProps {
+export function HowItWorksModal({
+  open,
+  onClose,
+}: {
   readonly open: boolean;
   readonly onClose: () => void;
-}
-
-export function HowItWorksModal({ open, onClose }: HowItWorksModalProps) {
-  useEffect(() => {
-    if (!open) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+}) {
+  useEscapeKey(open, onClose);
 
   if (!open) return null;
 

@@ -6,13 +6,7 @@ import {
   type ContextSizeOption,
 } from "../settings.ts";
 import { CloseIcon } from "./Icons.tsx";
-
-interface SettingsModalProps {
-  readonly open: boolean;
-  readonly settings: AppSettings;
-  readonly onClose: () => void;
-  readonly onSave: (next: AppSettings) => void;
-}
+import { useEscapeKey } from "./useEscapeKey.ts";
 
 const CONTEXT_OPTIONS: readonly ContextSizeOption[] = [1024, 2048, 4096];
 const MAX_TOKEN_OPTIONS: readonly number[] = [256, 512, 768, 1024];
@@ -22,7 +16,12 @@ export function SettingsModal({
   settings,
   onClose,
   onSave,
-}: SettingsModalProps) {
+}: {
+  readonly open: boolean;
+  readonly settings: AppSettings;
+  readonly onClose: () => void;
+  readonly onSave: (next: AppSettings) => void;
+}) {
   const [tab, setTab] = useState<"general" | "network">("general");
   const [primaryGateway, setPrimaryGateway] = useState(settings.primaryGateway);
   const [fallbackGateway, setFallbackGateway] = useState(settings.fallbackGateway);
@@ -44,14 +43,7 @@ export function SettingsModal({
     setMaxTokens(settings.maxTokens);
   }, [open, settings]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  useEscapeKey(open, onClose);
 
   if (!open) return null;
 

@@ -25,28 +25,6 @@ export class Sha256MismatchError extends Error {
   }
 }
 
-export interface DownloadSolanaModelOptions {
-  readonly modelSig?: string;
-  readonly infoHash?: string;
-  readonly gatewayUrl?: string;
-  readonly fallbackGatewayUrl?: string;
-  readonly boardPda?: string;
-  readonly expectedSha256?: string;
-  readonly cacheDir?: string;
-  readonly fileName?: string;
-  readonly chunkBytes?: number;
-  readonly signal?: AbortSignal;
-}
-
-export interface ResolvedManifestModel {
-  readonly sourceSig: string;
-  readonly manifestSig: string;
-  readonly name: string;
-  readonly sha256: string;
-  readonly bytes: number;
-  readonly gatewayUsed: string;
-}
-
 function normalizeGateway(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
@@ -119,7 +97,14 @@ export async function resolveSolanaModelFromInfoHash(options: {
   readonly fallbackGatewayUrl?: string;
   readonly boardPda?: string;
   readonly signal?: AbortSignal;
-}): Promise<ResolvedManifestModel> {
+}): Promise<{
+  readonly sourceSig: string;
+  readonly manifestSig: string;
+  readonly name: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly gatewayUsed: string;
+}> {
   const targetHash = options.infoHash.trim().toLowerCase();
   const boardPda = options.boardPda ?? DEFAULT_BOARD_PDA;
   const gateways = buildGatewayList(options.gatewayUrl, options.fallbackGatewayUrl);
@@ -245,7 +230,7 @@ async function downloadFromSingleGateway(params: {
           headers: { Range: `bytes=${offset}-${end}` },
           signal: params.signal,
         });
-        if (chunkRes.status !== 206 && chunkRes.status !== 200) {
+        if (chunkRes.status !== 206 && !(offset === 0 && chunkRes.status === 200)) {
           throw new Error(
             `Range request bytes=${offset}-${end} failed with HTTP ${chunkRes.status}.`,
           );
@@ -325,9 +310,18 @@ async function downloadFromSingleGateway(params: {
   }
 }
 
-export async function downloadVerifiedSolanaModel(
-  options: DownloadSolanaModelOptions,
-): Promise<VerifiedDownloadResult> {
+export async function downloadVerifiedSolanaModel(options: {
+  readonly modelSig?: string;
+  readonly infoHash?: string;
+  readonly gatewayUrl?: string;
+  readonly fallbackGatewayUrl?: string;
+  readonly boardPda?: string;
+  readonly expectedSha256?: string;
+  readonly cacheDir?: string;
+  readonly fileName?: string;
+  readonly chunkBytes?: number;
+  readonly signal?: AbortSignal;
+}): Promise<VerifiedDownloadResult> {
   let sourceSig = options.modelSig?.trim() || "";
   let expectedSha256 = options.expectedSha256?.trim().toLowerCase() || "";
   let resolvedName = options.fileName?.trim() || "";

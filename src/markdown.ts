@@ -6,25 +6,6 @@ export type MarkdownBlock =
   | { readonly type: "blockquote"; readonly text: string }
   | { readonly type: "image"; readonly alt: string; readonly src: string };
 
-export type InlineToken =
-  | { readonly type: "text"; readonly value: string }
-  | { readonly type: "bold"; readonly value: string }
-  | { readonly type: "italic"; readonly value: string }
-  | { readonly type: "code"; readonly value: string }
-  | { readonly type: "link"; readonly label: string; readonly href: string };
-
-export function extractHtmlFences(markdown: string): string[] {
-  const blocks: string[] = [];
-  const regex = /```(?:html|htm)\s*\n([\s\S]*?)```/gi;
-  let match: RegExpExecArray | null = regex.exec(markdown);
-  while (match) {
-    const code = match[1].trim();
-    if (code) blocks.push(code);
-    match = regex.exec(markdown);
-  }
-  return blocks;
-}
-
 export function isSafeHttpUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -157,8 +138,14 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
 const INLINE_RE =
   /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(\[[^\]\n]+\]\((https?:\/\/[^\s)]+)\))|(\*[^*\n]+?\*)/g;
 
-export function tokenizeInlineMarkdown(text: string): InlineToken[] {
-  const tokens: InlineToken[] = [];
+export function tokenizeInlineMarkdown(text: string) {
+  const tokens: Array<
+    | { readonly type: "text"; readonly value: string }
+    | { readonly type: "bold"; readonly value: string }
+    | { readonly type: "italic"; readonly value: string }
+    | { readonly type: "code"; readonly value: string }
+    | { readonly type: "link"; readonly label: string; readonly href: string }
+  > = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null = INLINE_RE.exec(text);
 

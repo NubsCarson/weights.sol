@@ -11,24 +11,18 @@ export function cleanTextForVoice(input: string): string {
     .trim();
 }
 
-export interface SpeechRecognitionAlternativeLike {
-  readonly transcript: string;
-}
-
-export interface SpeechRecognitionResultLike {
-  readonly isFinal: boolean;
-  readonly [index: number]: SpeechRecognitionAlternativeLike;
-}
-
-export interface SpeechRecognitionEventLike {
-  readonly results: ArrayLike<SpeechRecognitionResultLike>;
-}
-
 export interface SpeechRecognitionInstanceLike {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onresult:
+    | ((event: {
+        readonly results: ArrayLike<{
+          readonly isFinal: boolean;
+          readonly [index: number]: { readonly transcript: string };
+        }>;
+      }) => void)
+    | null;
   onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
@@ -36,13 +30,11 @@ export interface SpeechRecognitionInstanceLike {
   abort: () => void;
 }
 
-export type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
-
-export function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+export function getSpeechRecognitionCtor(): (new () => SpeechRecognitionInstanceLike) | null {
   if (typeof window === "undefined") return null;
   const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
+    SpeechRecognition?: new () => SpeechRecognitionInstanceLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionInstanceLike;
   };
   return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }

@@ -19,15 +19,16 @@ export type VoicePhase = "idle" | "listening" | "thinking" | "speaking";
 const SAMPLE_VOICE_LINE =
   "Hey, I am running locally in your browser from permanent Solana weights.";
 
-interface UseVoiceSessionOptions {
+export function useVoiceSession({
+  active,
+  onRunVoiceTurn,
+}: {
   readonly active: boolean;
   readonly onRunVoiceTurn: (
     spokenText: string,
     signal: AbortSignal,
   ) => Promise<VoiceTurnResult | null>;
-}
-
-export function useVoiceSession({ active, onRunVoiceTurn }: UseVoiceSessionOptions) {
+}) {
   const [phase, setPhase] = useState<VoicePhase>("idle");
   const [muted, setMuted] = useState(false);
   const [orbLevel, setOrbLevel] = useState(0);
@@ -412,15 +413,6 @@ export function useVoiceSession({ active, onRunVoiceTurn }: UseVoiceSessionOptio
   };
 }
 
-interface VoiceOrbDockProps {
-  readonly phase: VoicePhase;
-  readonly muted: boolean;
-  readonly orbLevel: number;
-  readonly interimText: string;
-  readonly voiceError: string | null;
-  readonly onOrbClick: () => void;
-}
-
 export function VoiceOrbDock({
   phase,
   muted,
@@ -428,7 +420,14 @@ export function VoiceOrbDock({
   interimText,
   voiceError,
   onOrbClick,
-}: VoiceOrbDockProps) {
+}: {
+  readonly phase: VoicePhase;
+  readonly muted: boolean;
+  readonly orbLevel: number;
+  readonly interimText: string;
+  readonly voiceError: string | null;
+  readonly onOrbClick: () => void;
+}) {
   const orbScale = (1 + orbLevel * 0.16).toFixed(3);
 
   const phaseLabel = (() => {
@@ -481,16 +480,6 @@ export function VoiceOrbDock({
   );
 }
 
-interface VoiceSettingsPopoverProps {
-  readonly open: boolean;
-  readonly voices: readonly SpeechSynthesisVoice[];
-  readonly selectedVoiceUri: string;
-  readonly phase: VoicePhase;
-  readonly onChangeVoiceUri: (uri: string) => void;
-  readonly onSampleVoice: () => void;
-  readonly onClose: () => void;
-}
-
 export function VoiceSettingsPopover({
   open,
   voices,
@@ -499,7 +488,15 @@ export function VoiceSettingsPopover({
   onChangeVoiceUri,
   onSampleVoice,
   onClose,
-}: VoiceSettingsPopoverProps) {
+}: {
+  readonly open: boolean;
+  readonly voices: readonly SpeechSynthesisVoice[];
+  readonly selectedVoiceUri: string;
+  readonly phase: VoicePhase;
+  readonly onChangeVoiceUri: (uri: string) => void;
+  readonly onSampleVoice: () => void;
+  readonly onClose: () => void;
+}) {
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {

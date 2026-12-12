@@ -5,6 +5,7 @@ import {
   type MarkdownBlock,
 } from "../markdown.ts";
 import type { ChatMessage } from "../types.ts";
+import { cleanTextForVoice, isSpeechSynthesisSupported } from "../voice-engine.ts";
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -15,10 +16,6 @@ import {
   VolumeIcon,
   WeightsMarkIcon,
 } from "./Icons.tsx";
-
-interface MessageViewProps {
-  readonly message: ChatMessage;
-}
 
 function InlineText({ text }: { readonly text: string }) {
   const lines = text.split("\n");
@@ -215,26 +212,11 @@ function MarkdownContent({ content }: { readonly content: string }) {
   );
 }
 
-function stripMarkdownForSpeech(input: string): string {
-  return input
-    .replace(/```[\s\S]*?```/g, " code block ")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/\*([^*]+)\*/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-export function MessageView({ message }: MessageViewProps) {
+export function MessageView({ message }: { readonly message: ChatMessage }) {
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [speaking, setSpeaking] = useState(false);
 
-  const canSpeak =
-    typeof window !== "undefined" &&
-    "speechSynthesis" in window &&
-    typeof SpeechSynthesisUtterance !== "undefined";
+  const canSpeak = isSpeechSynthesisSupported();
 
   useEffect(() => {
     return () => {
@@ -261,7 +243,7 @@ export function MessageView({ message }: MessageViewProps) {
       setSpeaking(false);
       return;
     }
-    const cleanText = stripMarkdownForSpeech(message.content);
+    const cleanText = cleanTextForVoice(message.content);
     if (!cleanText) return;
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(cleanText);

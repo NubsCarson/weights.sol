@@ -1,9 +1,3 @@
-export type ModelOrigin = "verified" | "community" | "direct";
-
-export type DeviceCompatibility = "phone-desktop" | "desktop-recommended";
-
-export type ThemeChoice = "system" | "dark" | "light";
-
 export interface ModelEntry {
   readonly id: string;
   readonly name: string;
@@ -14,7 +8,7 @@ export interface ModelEntry {
   readonly bytes: number;
   readonly sha256: string;
   readonly verified: boolean;
-  readonly origin: ModelOrigin;
+  readonly origin: "verified" | "community" | "direct";
   readonly supportsThinking?: boolean;
   readonly summary?: string;
   readonly sourceSig?: string;
@@ -45,18 +39,4 @@ export interface ChatThread {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly messages: readonly ChatMessage[];
-}
-
-export interface BoardSyncResult {
-  readonly models: readonly ModelEntry[];
-  readonly gatewayUsed: string;
-  readonly totalSignatures: number;
-  readonly error?: string;
-}
-
-export interface GgufHeaderCheck {
-  readonly valid: boolean;
-  readonly rangeSupported: boolean;
-  readonly totalBytes: number | null;
-  readonly magic: string;
 }

@@ -5,13 +5,15 @@ import {
 } from "../voice-engine.ts";
 import { ArrowUpIcon, CloseIcon, StopSquareIcon } from "./Icons.tsx";
 
-interface DictationBarProps {
+export function DictationBar({
+  onCancel,
+  onComplete,
+  onError,
+}: {
   readonly onCancel: () => void;
   readonly onComplete: (transcript: string, autoSend: boolean) => void;
   readonly onError: (message: string) => void;
-}
-
-export function DictationBar({ onCancel, onComplete, onError }: DictationBarProps) {
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [livePreview, setLivePreview] = useState("");
 

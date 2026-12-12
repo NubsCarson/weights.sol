@@ -1,14 +1,18 @@
 import { formatBytes, getModelShortName } from "../forever-magnet.ts";
 import type { ModelEntry } from "../types.ts";
 import { CloseIcon } from "./Icons.tsx";
+import { useEscapeKey } from "./useEscapeKey.ts";
 
-interface OomModalProps {
+export function OomModal({
+  model,
+  onCancel,
+  onConfirm,
+}: {
   readonly model: ModelEntry | null;
   readonly onCancel: () => void;
   readonly onConfirm: (model: ModelEntry) => void;
-}
-
-export function OomModal({ model, onCancel, onConfirm }: OomModalProps) {
+}) {
+  useEscapeKey(Boolean(model), onCancel);
   if (!model) return null;
 
   return (

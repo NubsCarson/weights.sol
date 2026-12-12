@@ -8,7 +8,7 @@ import {
   WLLAMA_COMPAT_WASM_SIG,
   WLLAMA_WASM_SIG,
 } from "./config.ts";
-import { isLoopbackHost, isValidSignature } from "./forever-magnet.ts";
+import { isLoopbackHost, isValidSignature, normalizeBaseUrl } from "./forever-magnet.ts";
 import { downloadAndVerifyGgufBlob, verifyGgufHeader } from "./gguf-verify.ts";
 import {
   estimateTokenCount,
@@ -23,57 +23,28 @@ export interface LoadProgressEvent {
   readonly message: string;
 }
 
-export interface ChatTurnInput {
-  readonly role: "system" | "user" | "assistant";
-  readonly content: string;
-}
-
-export interface StreamTokenUpdate {
-  readonly text: string;
-  readonly thinking: string;
-  readonly isThinkingOpen: boolean;
-  readonly tokenCount: number;
-  readonly thinkingTokenCount: number;
-  readonly liveTokPerSec: number;
-}
-
-export interface StreamCompletionResult {
-  readonly text: string;
-  readonly thinking: string;
-  readonly tokenCount: number;
-  readonly thinkingTokenCount: number;
-  readonly tokensPerSecond: number;
-  readonly elapsedMs: number;
-  readonly aborted: boolean;
-}
-
-interface ReasoningCapableDelta {
-  readonly content?: string | null;
-  readonly reasoning_content?: string | null;
-}
-
 function resolveRelativeAsset(relativePath: string, baseURI?: string): string {
   const base =
     baseURI ?? (typeof document !== "undefined" ? document.baseURI : "http://localhost/");
   return new URL(relativePath, base).href;
 }
 
-export interface ResolveWllamaWasmOptions {
-  readonly gateway?: string;
-  readonly hostname?: string;
-  readonly baseURI?: string;
-  readonly wasmSig?: string;
-  readonly compatWasmSig?: string;
-}
-
-export function resolveWllamaWasmUrls(options: ResolveWllamaWasmOptions = {}): {
+export function resolveWllamaWasmUrls(
+  options: {
+    readonly gateway?: string;
+    readonly hostname?: string;
+    readonly baseURI?: string;
+    readonly wasmSig?: string;
+    readonly compatWasmSig?: string;
+  } = {},
+): {
   readonly defaultWasm: string;
   readonly compatWasm: string;
 } {
   const hostname =
     options.hostname ?? (typeof window !== "undefined" ? window.location.hostname : "localhost");
   const loopback = isLoopbackHost(hostname);
-  const cleanGateway = (options.gateway || DEFAULT_GATEWAY).trim().replace(/\/+$/, "");
+  const cleanGateway = normalizeBaseUrl(options.gateway || DEFAULT_GATEWAY);
   const wasmSig = (options.wasmSig ?? WLLAMA_WASM_SIG).trim();
   const compatSig = (options.compatWasmSig ?? WLLAMA_COMPAT_WASM_SIG).trim();
 
@@ -92,11 +63,10 @@ export function resolveWllamaWasmUrls(options: ResolveWllamaWasmOptions = {}): {
 
 export class BrowserWeightEngine {
   private wllama: Wllama | null = null;
-  private loadedModelKey: string | null = null;
   private activeWasmGateway: string | null = null;
 
   private ensureInstance(wasmGateway?: string): Wllama {
-    const gatewayKey = (wasmGateway || DEFAULT_GATEWAY).trim().replace(/\/+$/, "");
+    const gatewayKey = normalizeBaseUrl(wasmGateway || DEFAULT_GATEWAY);
     if (this.wllama && this.activeWasmGateway === gatewayKey) {
       return this.wllama;
     }
@@ -122,16 +92,11 @@ export class BrowserWeightEngine {
     return Boolean(this.wllama?.isModelLoaded());
   }
 
-  public getLoadedKey(): string | null {
-    return this.loadedModelKey;
-  }
-
   public async unload(): Promise<void> {
     if (this.wllama) {
       await this.wllama.exit().catch(() => {});
       this.wllama = null;
     }
-    this.loadedModelKey = null;
     this.activeWasmGateway = null;
   }
 
@@ -156,6 +121,9 @@ export class BrowserWeightEngine {
     });
 
     const header = await verifyGgufHeader(resolvedUrl, options.signal);
+    if (options.signal?.aborted) {
+      throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
     if (!header.valid) {
       throw new Error(
         `Invalid model header: expected "GGUF" magic bytes, got "${header.magic || "empty"}".`,
@@ -163,6 +131,9 @@ export class BrowserWeightEngine {
     }
 
     await this.unload();
+    if (options.signal?.aborted) {
+      throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
     const instance = this.ensureInstance(options.wasmGateway);
 
     if (options.strictSha256 && options.expectedSha256) {
@@ -186,6 +157,9 @@ export class BrowserWeightEngine {
         },
         options.signal,
       );
+      if (options.signal?.aborted) {
+        throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
 
       options.onProgress?.({
         phase: "initializing",
@@ -200,7 +174,6 @@ export class BrowserWeightEngine {
         reasoning_format: "deepseek",
       });
 
-      this.loadedModelKey = options.modelKey;
       options.onProgress?.({
         phase: "ready",
         loaded: verified.bytes,
@@ -260,7 +233,6 @@ export class BrowserWeightEngine {
       }
     }
 
-    this.loadedModelKey = options.modelKey;
     options.onProgress?.({
       phase: "ready",
       loaded: header.totalBytes ?? 1,
@@ -272,13 +244,28 @@ export class BrowserWeightEngine {
   }
 
   public async generateReply(options: {
-    messages: readonly ChatTurnInput[];
+    messages: readonly { readonly role: "system" | "user" | "assistant"; readonly content: string }[];
     enableThinking?: boolean;
     maxTokens?: number;
     temperature?: number;
     abortSignal?: AbortSignal;
-    onToken: (update: StreamTokenUpdate) => void;
-  }): Promise<StreamCompletionResult> {
+    onToken: (update: {
+      readonly text: string;
+      readonly thinking: string;
+      readonly isThinkingOpen: boolean;
+      readonly tokenCount: number;
+      readonly thinkingTokenCount: number;
+      readonly liveTokPerSec: number;
+    }) => void;
+  }): Promise<{
+    readonly text: string;
+    readonly thinking: string;
+    readonly tokenCount: number;
+    readonly thinkingTokenCount: number;
+    readonly tokensPerSecond: number;
+    readonly elapsedMs: number;
+    readonly aborted: boolean;
+  }> {
     if (!this.wllama || !this.wllama.isModelLoaded()) {
       throw new Error("Load a model before sending a message.");
     }
@@ -313,7 +300,9 @@ export class BrowserWeightEngine {
         },
         abortSignal: options.abortSignal,
         onData: (chunk) => {
-          const delta = chunk.choices?.[0]?.delta as ReasoningCapableDelta | undefined;
+          const delta = chunk.choices?.[0]?.delta as
+            | { readonly content?: string | null; readonly reasoning_content?: string | null }
+            | undefined;
           const contentPiece = delta?.content;
           const reasoningPiece = delta?.reasoning_content;
 

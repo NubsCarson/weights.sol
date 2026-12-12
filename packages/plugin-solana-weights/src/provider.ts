@@ -4,23 +4,28 @@ import type {
   SolanaInferenceAdapter,
 } from "./types.js";
 
+function buildChatMessages(
+  params: GenerateTextParams,
+): Array<{ role: "system" | "user"; content: string }> {
+  const messages: Array<{ role: "system" | "user"; content: string }> = [];
+  if (params.system) {
+    messages.push({ role: "system", content: params.system });
+  }
+  messages.push({ role: "user", content: params.prompt });
+  return messages;
+}
+
 export function createLlamaServerAdapter(baseUrl = "http://127.0.0.1:8080"): SolanaInferenceAdapter {
   const endpoint = `${baseUrl.replace(/\/+$/, "")}/v1/chat/completions`;
   return {
     name: "llama-cpp",
     async generate(modelPath: string, params: GenerateTextParams): Promise<string> {
-      const messages: Array<{ role: "system" | "user"; content: string }> = [];
-      if (params.system) {
-        messages.push({ role: "system", content: params.system });
-      }
-      messages.push({ role: "user", content: params.prompt });
-
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model: modelPath,
-          messages,
+          messages: buildChatMessages(params),
           temperature: params.temperature ?? 0.7,
           max_tokens: params.maxTokens ?? 512,
           stop: params.stopSequences,
@@ -45,18 +50,12 @@ export function createOllamaAdapter(
   return {
     name: "ollama",
     async generate(modelPath: string, params: GenerateTextParams): Promise<string> {
-      const messages: Array<{ role: "system" | "user"; content: string }> = [];
-      if (params.system) {
-        messages.push({ role: "system", content: params.system });
-      }
-      messages.push({ role: "user", content: params.prompt });
-
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model: defaultModel || modelPath,
-          messages,
+          messages: buildChatMessages(params),
           stream: false,
           options: {
             temperature: params.temperature ?? 0.7,

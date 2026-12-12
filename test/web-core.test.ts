@@ -22,11 +22,7 @@ import {
   resolveModelUrl,
 } from "../src/forever-magnet.ts";
 import { isGgufMagic, parseContentRangeTotal } from "../src/gguf-verify.ts";
-import {
-  extractHtmlFences,
-  parseMarkdownBlocks,
-  tokenizeInlineMarkdown,
-} from "../src/markdown.ts";
+import { parseMarkdownBlocks, tokenizeInlineMarkdown } from "../src/markdown.ts";
 import { buildCurlLlamaSnippet } from "../src/snippets.ts";
 import { DEFAULT_SETTINGS, normalizeSettings, sanitizeHttpUrl } from "../src/settings.ts";
 import {
@@ -182,7 +178,10 @@ describe("weights.sol core logic", () => {
 
     const blocks = parseMarkdownBlocks(sample);
     expect(blocks.map((b) => b.type)).toEqual(["heading", "paragraph", "list", "code"]);
-    expect(extractHtmlFences(sample)).toEqual(["<div>Hello Solana</div>"]);
+    const htmlBlock = blocks.find((b) => b.type === "code" && b.lang === "html");
+    expect(htmlBlock && htmlBlock.type === "code" ? htmlBlock.code : "").toBe(
+      "<div>Hello Solana</div>",
+    );
 
     const tokens = tokenizeInlineMarkdown("Visit [Solana](https://solana.com) and `code`");
     expect(tokens.some((t) => t.type === "link" && t.href === "https://solana.com")).toBe(true);

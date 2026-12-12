@@ -60,6 +60,7 @@ import {
   upsertChatThread,
 } from "./chat-storage.ts";
 import {
+  createDirectSigModel,
   formatBytes,
   getModelShortName,
   isLoopbackHost,
@@ -110,6 +111,7 @@ export function App() {
   const engineRef = useRef<BrowserWeightEngine | null>(null);
   const abortLoadRef = useRef<AbortController | null>(null);
   const abortGenRef = useRef<AbortController | null>(null);
+  const abortBoardRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
@@ -193,13 +195,18 @@ export function App() {
   }, [settings]);
 
   async function runBoardSync(overrideSettings?: AppSettings) {
+    abortBoardRef.current?.abort();
+    const controller = new AbortController();
+    abortBoardRef.current = controller;
     const active = overrideSettings ?? settings;
     setSyncingBoard(true);
     try {
       const result = await syncForeverMagnetBoard({
         gateways: [active.primaryGateway, active.fallbackGateway],
         boardPda: BOARD_PDA,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       setBoardModels(result.models);
       if (result.error) {
         setBoardStatus(result.error);
@@ -209,15 +216,20 @@ export function App() {
         );
       }
     } catch {
+      if (controller.signal.aborted) return;
       setBoardStatus("Board sync offline. Verified catalog ready.");
     } finally {
-      setSyncingBoard(false);
+      if (abortBoardRef.current === controller) {
+        abortBoardRef.current = null;
+        setSyncingBoard(false);
+      }
     }
   }
 
   useEffect(() => {
     void runBoardSync();
     return () => {
+      abortBoardRef.current?.abort();
       abortLoadRef.current?.abort();
       abortGenRef.current?.abort();
       void engineRef.current?.unload();
@@ -232,12 +244,12 @@ export function App() {
     setShowScrollDown(distanceFromBottom > 140);
   }
 
-  function scrollToBottom(smooth = true) {
+  function scrollToBottom() {
     const el = viewportRef.current;
     if (!el) return;
     stickToBottomRef.current = true;
     setShowScrollDown(false);
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }
 
   useEffect(() => {
@@ -274,6 +286,7 @@ export function App() {
       return false;
     }
 
+    abortGenRef.current?.abort();
     abortLoadRef.current?.abort();
     const controller = new AbortController();
     abortLoadRef.current = controller;
@@ -311,8 +324,13 @@ export function App() {
             strictSha256: settings.strictSha256,
             nCtx: settings.contextSize,
             signal: controller.signal,
-            onProgress: (event) => setLoadProgress(event),
+            onProgress: (event) => {
+              if (!controller.signal.aborted) setLoadProgress(event);
+            },
           });
+          if (controller.signal.aborted) {
+            return false;
+          }
           setLoadedModelId(model.id);
           setLoadProgress(null);
           return true;
@@ -323,6 +341,7 @@ export function App() {
           lastError = error;
         }
       }
+      if (controller.signal.aborted) return false;
       setRuntimeError(
         lastError instanceof Error
           ? lastError.message
@@ -331,7 +350,10 @@ export function App() {
       setLoadProgress(null);
       return false;
     } finally {
-      setLoadingModelId((prev) => (prev === model.id ? null : prev));
+      if (abortLoadRef.current === controller) {
+        abortLoadRef.current = null;
+        setLoadingModelId(null);
+      }
     }
   }
 
@@ -344,21 +366,7 @@ export function App() {
   }
 
   function handleSelectDirectSig(signature: string) {
-    const entry: ModelEntry = {
-      id: `direct-${signature.slice(0, 12)}`,
-      name: `${signature.slice(0, 10)}.gguf`,
-      displayName: `On-Chain (${signature.slice(0, 8)}...${signature.slice(-6)})`,
-      shortName: `Sig ${signature.slice(0, 6)}...`,
-      family: "Direct Solana Signature",
-      quantization: "GGUF",
-      bytes: 0,
-      sha256: "",
-      verified: false,
-      origin: "direct",
-      summary: "Loaded directly from Solana transaction signature.",
-      sourceSig: signature,
-      manifestSig: signature,
-    };
+    const entry = createDirectSigModel(signature);
     setDirectModel(entry);
     setSelectedModelId(entry.id);
   }
@@ -773,6 +781,31 @@ export function App() {
     setVoiceSettingsOpen(false);
   }
 
+  function submitComposer() {
+    if (voiceActive) {
+      const typed = promptInput.trim();
+      if (typed) {
+        setPromptInput("");
+        voice.submitTypedVoicePrompt(typed);
+      }
+      return;
+    }
+    void handleSendPrompt();
+  }
+
+  function renderModelSwitchDivider(key: string, modelName: string) {
+    return (
+      <div
+        key={key}
+        className="model-switch-divider"
+        role="separator"
+        aria-label={`Switched to ${modelName}`}
+      >
+        <span>Switched to {modelName}</span>
+      </div>
+    );
+  }
+
   const progressPct =
     loadProgress && loadProgress.total > 0
       ? Math.min(100, Math.round((loadProgress.loaded / loadProgress.total) * 100))
@@ -879,7 +912,7 @@ export function App() {
                 boardStatus={boardStatus}
                 syncingBoard={syncingBoard}
                 onSyncBoard={() => void runBoardSync()}
-                onSelectAndLoad={(model) => requestLoadModel(model)}
+                onSelectAndLoad={requestLoadModel}
                 onSelectDirectSig={handleSelectDirectSig}
               />
             </div>
@@ -906,7 +939,7 @@ export function App() {
                   voices={voice.availableVoices}
                   selectedVoiceUri={voice.selectedVoiceUri}
                   phase={voice.phase}
-                  onChangeVoiceUri={(uri) => voice.setSelectedVoiceUri(uri)}
+                  onChangeVoiceUri={voice.setSelectedVoiceUri}
                   onSampleVoice={() => void voice.sampleVoice()}
                   onClose={() => setVoiceSettingsOpen(false)}
                 />
@@ -1000,16 +1033,7 @@ export function App() {
                     lastAssistantModel &&
                     nextMsg.modelName !== lastAssistantModel
                   ) {
-                    items.push(
-                      <div
-                        key={`switch-${nextMsg.id}`}
-                        className="model-switch-divider"
-                        role="separator"
-                        aria-label={`Switched to ${nextMsg.modelName}`}
-                      >
-                        <span>Switched to {nextMsg.modelName}</span>
-                      </div>,
-                    );
+                    items.push(renderModelSwitchDivider(`switch-${nextMsg.id}`, nextMsg.modelName));
                   } else if (
                     msg.role === "assistant" &&
                     msg.modelName &&
@@ -1017,16 +1041,7 @@ export function App() {
                     msg.modelName !== lastAssistantModel &&
                     activeChat.messages[i - 1]?.role !== "user"
                   ) {
-                    items.push(
-                      <div
-                        key={`switch-${msg.id}`}
-                        className="model-switch-divider"
-                        role="separator"
-                        aria-label={`Switched to ${msg.modelName}`}
-                      >
-                        <span>Switched to {msg.modelName}</span>
-                      </div>,
-                    );
+                    items.push(renderModelSwitchDivider(`switch-${msg.id}`, msg.modelName));
                   }
                   items.push(<MessageView key={msg.id} message={msg} />);
                   if (msg.role === "assistant" && msg.modelName) {
@@ -1041,14 +1056,7 @@ export function App() {
                   currentModelName !== lastAssistantModel
                 ) {
                   items.push(
-                    <div
-                      key={`switch-live-${currentModelName}`}
-                      className="model-switch-divider"
-                      role="separator"
-                      aria-label={`Switched to ${currentModelName}`}
-                    >
-                      <span>Switched to {currentModelName}</span>
-                    </div>,
+                    renderModelSwitchDivider(`switch-live-${currentModelName}`, currentModelName),
                   );
                 }
                 return items;
@@ -1064,7 +1072,7 @@ export function App() {
               className="scroll-bottom-btn"
               title="Scroll to bottom"
               aria-label="Scroll to bottom"
-              onClick={() => scrollToBottom(true)}
+              onClick={scrollToBottom}
             >
               <ChevronDownIcon size={17} />
             </button>
@@ -1085,15 +1093,7 @@ export function App() {
             className="composer-card"
             onSubmit={(event) => {
               event.preventDefault();
-              if (voiceActive) {
-                const typed = promptInput.trim();
-                if (typed) {
-                  setPromptInput("");
-                  voice.submitTypedVoicePrompt(typed);
-                }
-                return;
-              }
-              void handleSendPrompt();
+              submitComposer();
             }}
           >
             {attachments.length > 0 ? (
@@ -1130,7 +1130,7 @@ export function App() {
               <DictationBar
                 onCancel={() => setDictating(false)}
                 onComplete={handleDictationComplete}
-                onError={(msg) => setRuntimeError(msg)}
+                onError={setRuntimeError}
               />
             ) : (
             <div className="composer-row">
@@ -1158,15 +1158,7 @@ export function App() {
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.shiftKey) {
                       event.preventDefault();
-                      if (voiceActive) {
-                        const typed = promptInput.trim();
-                        if (typed) {
-                          setPromptInput("");
-                          voice.submitTypedVoicePrompt(typed);
-                        }
-                        return;
-                      }
-                      void handleSendPrompt();
+                      submitComposer();
                     }
                   }}
                   placeholder={voiceActive ? "Type" : "Ask anything"}

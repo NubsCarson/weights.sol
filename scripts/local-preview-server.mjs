@@ -23,7 +23,13 @@ const MIME_TYPES = {
 };
 
 function safeResolve(baseDir, relPath) {
-  const cleaned = decodeURIComponent(relPath).replace(/^\/+/, "");
+  let decoded;
+  try {
+    decoded = decodeURIComponent(relPath);
+  } catch {
+    return null;
+  }
+  const cleaned = decoded.replace(/^\/+/, "");
   const resolved = path.resolve(baseDir, cleaned);
   if (resolved !== baseDir && !resolved.startsWith(baseDir + path.sep)) {
     return null;

@@ -4,6 +4,8 @@ import {
   DEFAULT_N_CTX,
   FALLBACK_GATEWAY,
 } from "./config.ts";
+import { normalizeBaseUrl } from "./forever-magnet.ts";
+import { isSafeHttpUrl } from "./markdown.ts";
 
 export const DEFAULT_SOLANA_RPC = "https://solana-rpc.publicnode.com";
 const SETTINGS_STORAGE_KEY = "weights_sol_settings_v1";
@@ -32,17 +34,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 export function sanitizeHttpUrl(value: unknown, fallback: string): string {
   if (typeof value !== "string") return fallback;
-  const trimmed = value.trim().replace(/\/+$/, "");
-  if (!trimmed) return fallback;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return trimmed;
-    }
-  } catch {
-    // invalid URL
-  }
-  return fallback;
+  const trimmed = normalizeBaseUrl(value);
+  return trimmed && isSafeHttpUrl(trimmed) ? trimmed : fallback;
 }
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {

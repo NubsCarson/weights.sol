@@ -15,24 +15,6 @@ import {
   TerminalIcon,
 } from "./Icons.tsx";
 
-interface ModelPopoverProps {
-  readonly open: boolean;
-  readonly onClose: () => void;
-  readonly verifiedModels: readonly ModelEntry[];
-  readonly communityModels: readonly ModelEntry[];
-  readonly directModel: ModelEntry | null;
-  readonly selectedModelId: string;
-  readonly loadedModelId: string | null;
-  readonly loadingModelId: string | null;
-  readonly loadProgressPct: number;
-  readonly gateway: string;
-  readonly boardStatus: string;
-  readonly syncingBoard: boolean;
-  readonly onSyncBoard: () => void;
-  readonly onSelectAndLoad: (model: ModelEntry) => void;
-  readonly onSelectDirectSig: (signature: string) => void;
-}
-
 export function ModelPopover({
   open,
   onClose,
@@ -49,7 +31,23 @@ export function ModelPopover({
   onSyncBoard,
   onSelectAndLoad,
   onSelectDirectSig,
-}: ModelPopoverProps) {
+}: {
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly verifiedModels: readonly ModelEntry[];
+  readonly communityModels: readonly ModelEntry[];
+  readonly directModel: ModelEntry | null;
+  readonly selectedModelId: string;
+  readonly loadedModelId: string | null;
+  readonly loadingModelId: string | null;
+  readonly loadProgressPct: number;
+  readonly gateway: string;
+  readonly boardStatus: string;
+  readonly syncingBoard: boolean;
+  readonly onSyncBoard: () => void;
+  readonly onSelectAndLoad: (model: ModelEntry) => void;
+  readonly onSelectDirectSig: (signature: string) => void;
+}) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<"verified" | "community">("verified");
   const [sigInput, setSigInput] = useState("");

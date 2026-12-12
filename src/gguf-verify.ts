@@ -1,5 +1,3 @@
-import type { GgufHeaderCheck } from "./types.ts";
-
 export function isGgufMagic(bytes: Uint8Array): boolean {
   return (
     bytes.byteLength >= 4 &&
@@ -21,7 +19,12 @@ export function parseContentRangeTotal(header: string | null): number | null {
 export async function verifyGgufHeader(
   url: string,
   signal?: AbortSignal,
-): Promise<GgufHeaderCheck> {
+): Promise<{
+  readonly valid: boolean;
+  readonly rangeSupported: boolean;
+  readonly totalBytes: number | null;
+  readonly magic: string;
+}> {
   const response = await fetch(url, {
     method: "GET",
     headers: { Range: "bytes=0-3" },
