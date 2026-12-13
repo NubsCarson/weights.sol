@@ -31,7 +31,7 @@ All V1 artifacts are permanently inscribed on Solana mainnet (`txv1`) and stream
 
 ### On-Chain Site Source (IQ Git)
 
-- **IQ Git repo (`weights.sol.site`) tree sig:** `4LuucP6ZakB5uzZqrsF5McKGQMR47xYTEd8TGpsEQgY8xhkbttePyvv1SSeokdt3pcpGxpaPNugKGhKjbZuXTUbQ`
+- **IQ Git repo (`weights.sol.site`) V1.3 tree sig:** `2A7ijC5cqgRG3HFCfxP5739YbEn2szRRdHCkmhdtoryHn4z3cKc3WSKaLuFu8ZyUC8dhdCXVjPSgLs51VqWVLMVG`
 
 ## Offline Verification (`curl` + `shasum`)
 
@@ -53,7 +53,7 @@ You can swap `https://gateway.solanainternet.com` with `https://gateway.iqlabs.d
 
 ## Architecture
 
-- **Static IQ Pages Bundle (`dist/` and `pages-dist/`)**: Pure relative URLs (`base: "./"`), `iqpages.json` (`{"entry":"index.html"}`), and single-threaded `@wllama/wllama@4.0.0` + `@wllama/wllama-compat@4.0.0` WASM runtimes requiring zero COOP/COEP headers.
+- **Static IQ Pages Bundle (`dist/` and `pages-dist/`)**: Pure relative URLs (`base: "./"`), `iqpages.json` (`{"entry":"index.html"}`), and `_site.json` (`{"crossOriginIsolation":"require-corp"}`) enabling opt-in COOP/COEP multi-threaded `@wllama/wllama@4.0.0` + `@wllama/wllama-compat@4.0.0` WASM inference with automatic single-thread fallback.
 - **On-Chain WASM Streaming (`src/config.ts`, `src/wllama-engine.ts`)**: Localhost dev/preview loads local `./wasm/wllama.wasm` and `./wasm/wllama-compat.wasm`. Production hosts stream the verified WASM binaries from `<gateway>/media/<sig>` (with automatic fallback gateway), keeping the IQ Pages bundle lightweight (~650 KB) without bundling ~28 MiB of WASM.
 - **Forever Magnet Sync (`src/forever-magnet.ts`)**: Reads the live Forever Magnet board PDA (`H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4`) via `gateway.solanainternet.com` (fallback `gateway.iqlabs.dev`), streams GGUF weights over HTTP 206 byte ranges (`/media/<sourceSig>`), probes GGUF magic bytes, supports optional strict SHA-256 verification, and deep-links every model to its Forever Magnet archive page (`https://forevermagnet.sol.site/?id=<sig>`).
 - **Local Browser Chat & Voice**: Multi-thread local chat storage (`localStorage`), Thinking mode toggle for reasoning-capable models, text/code file attachments, sandboxed HTML preview, and zero-server Web Speech dictation + voice mode.
