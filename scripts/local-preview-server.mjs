@@ -55,6 +55,9 @@ function serveFile(req, res, filePath) {
     ETag: etag,
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, ETag",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+    "Cross-Origin-Resource-Policy": "cross-origin",
   };
 
   if (req.method === "OPTIONS") {

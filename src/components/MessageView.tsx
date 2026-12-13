@@ -9,6 +9,7 @@ import { cleanTextForVoice, isSpeechSynthesisSupported } from "../voice-engine.t
 import {
   CheckIcon,
   ChevronRightIcon,
+  CodeIcon,
   CopyIcon,
   FileTextIcon,
   PlayIcon,
@@ -65,13 +66,16 @@ function InlineText({ text }: { readonly text: string }) {
 function CodeBlock({
   lang,
   code,
+  isStreaming,
 }: {
   readonly lang: string;
   readonly code: string;
+  readonly isStreaming: boolean;
 }) {
   const [copied, setCopied] = useState(false);
-  const [showPreview, setShowPreview] = useState(false);
+  const [view, setView] = useState<"code" | "preview">("code");
   const isHtml = lang === "html" || lang === "htm";
+  const showingPreview = isHtml && !isStreaming && view === "preview";
 
   async function handleCopy() {
     try {
@@ -84,19 +88,35 @@ function CodeBlock({
   }
 
   return (
-    <div className="code-block">
+    <div className="code-block" data-preview={showingPreview ? "true" : "false"}>
       <div className="code-block-header">
         <span className="code-block-lang">{lang || "code"}</span>
         <div className="code-block-actions">
-          {isHtml ? (
-            <button
-              type="button"
-              className="code-action-btn"
-              onClick={() => setShowPreview((prev) => !prev)}
-            >
-              <PlayIcon size={12} />
-              <span>{showPreview ? "Hide preview" : "Preview"}</span>
-            </button>
+          {isHtml && !isStreaming ? (
+            <div className="code-view-switch" role="tablist" aria-label="Code view">
+              <button
+                type="button"
+                role="tab"
+                className="code-action-btn code-tab-btn"
+                aria-selected={!showingPreview}
+                data-active={!showingPreview ? "true" : "false"}
+                onClick={() => setView("code")}
+              >
+                <CodeIcon size={13} />
+                <span>Code</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="code-action-btn code-tab-btn"
+                aria-selected={showingPreview}
+                data-active={showingPreview ? "true" : "false"}
+                onClick={() => setView("preview")}
+              >
+                <PlayIcon size={12} />
+                <span>Preview</span>
+              </button>
+            </div>
           ) : null}
           <button type="button" className="code-action-btn" onClick={() => void handleCopy()}>
             {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
@@ -104,34 +124,31 @@ function CodeBlock({
           </button>
         </div>
       </div>
-      <pre className="code-block-pre">
-        <code>{code}</code>
-      </pre>
-      {isHtml && showPreview ? (
+      {showingPreview ? (
         <div className="preview-box">
-          <div className="preview-bar">
-            <span>Sandboxed HTML preview</span>
-            <button
-              type="button"
-              className="code-action-btn"
-              onClick={() => setShowPreview(false)}
-            >
-              Close
-            </button>
-          </div>
           <iframe
             className="preview-frame"
             title="Sandboxed HTML preview"
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-forms"
             srcDoc={code}
           />
         </div>
-      ) : null}
+      ) : (
+        <pre className="code-block-pre">
+          <code>{code}</code>
+        </pre>
+      )}
     </div>
   );
 }
 
-function MarkdownContent({ content }: { readonly content: string }) {
+function MarkdownContent({
+  content,
+  isStreaming,
+}: {
+  readonly content: string;
+  readonly isStreaming: boolean;
+}) {
   const blocks: MarkdownBlock[] = parseMarkdownBlocks(content);
   return (
     <div className="assistant-prose">
@@ -158,7 +175,14 @@ function MarkdownContent({ content }: { readonly content: string }) {
           );
         }
         if (block.type === "code") {
-          return <CodeBlock key={index} lang={block.lang} code={block.code} />;
+          return (
+            <CodeBlock
+              key={index}
+              lang={block.lang}
+              code={block.code}
+              isStreaming={isStreaming}
+            />
+          );
         }
         if (block.type === "image") {
           return (
@@ -308,7 +332,7 @@ export function MessageView({ message }: { readonly message: ChatMessage }) {
               <span>Thinking...</span>
             </div>
           ) : message.content ? (
-            <MarkdownContent content={message.content} />
+            <MarkdownContent content={message.content} isStreaming={Boolean(message.isStreaming)} />
           ) : null}
 
           {!message.isStreaming && message.content ? (

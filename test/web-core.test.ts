@@ -10,7 +10,12 @@ import {
   renameChatThread,
   upsertChatThread,
 } from "../src/chat-storage.ts";
-import { VERIFIED_MODELS } from "../src/config.ts";
+import {
+  DEFAULT_MAX_TOKENS_THINKING,
+  DEFAULT_REASONING_BUDGET_TOKENS,
+  VERIFIED_MODELS,
+  resolveDefaultThreads,
+} from "../src/config.ts";
 import {
   extractBoardRows,
   formatBytes,
@@ -361,5 +366,33 @@ describe("weights.sol core logic", () => {
     expect(prodWithSigs.compatWasm).toBe(
       `https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`,
     );
+  });
+
+  it("computes multi-thread defaults and bounded Thinking budgets", () => {
+    expect(DEFAULT_REASONING_BUDGET_TOKENS).toBe(256);
+    expect(DEFAULT_MAX_TOKENS_THINKING).toBe(768);
+
+    // Desktop threading: floor(cores / 2), clamped to [2, 6]
+    expect(resolveDefaultThreads(NaN, false)).toBe(2);
+    expect(resolveDefaultThreads(0, false)).toBe(2);
+    expect(resolveDefaultThreads(2, false)).toBe(2);
+    expect(resolveDefaultThreads(4, false)).toBe(2);
+    expect(resolveDefaultThreads(6, false)).toBe(3);
+    expect(resolveDefaultThreads(8, false)).toBe(4);
+    expect(resolveDefaultThreads(10, false)).toBe(5);
+    expect(resolveDefaultThreads(12, false)).toBe(6);
+    expect(resolveDefaultThreads(16, false)).toBe(6);
+
+    // Default call with host navigator stays within [2, 6]
+    const hostDefault = resolveDefaultThreads();
+    expect(hostDefault).toBeGreaterThanOrEqual(2);
+    expect(hostDefault).toBeLessThanOrEqual(6);
+
+    // Mobile / touch devices capped at 4 threads
+    expect(resolveDefaultThreads(4, true)).toBe(2);
+    expect(resolveDefaultThreads(6, true)).toBe(3);
+    expect(resolveDefaultThreads(8, true)).toBe(4);
+    expect(resolveDefaultThreads(12, true)).toBe(4);
+    expect(resolveDefaultThreads(16, true)).toBe(4);
   });
 });

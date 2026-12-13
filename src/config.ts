@@ -18,9 +18,24 @@ export const WLLAMA_COMPAT_WASM_SIG = "3fgwiACQzAGSYoKHY8B4qXWqiGAkUHVUYLGNPdz3P
 
 export const MOBILE_SAFE_MAX_BYTES = 350 * 1024 * 1024;
 export const DEFAULT_N_CTX = 2048;
-export const DEFAULT_N_THREADS = 1;
+export const DEFAULT_REASONING_BUDGET_TOKENS = 256;
 export const DEFAULT_MAX_TOKENS_FAST = 768;
-export const DEFAULT_MAX_TOKENS_THINKING = 1024;
+export const DEFAULT_MAX_TOKENS_THINKING = 768;
+
+export function resolveDefaultThreads(
+  hardwareConcurrency = typeof navigator !== "undefined" ? navigator.hardwareConcurrency : 4,
+  isMobile = typeof window !== "undefined" &&
+    (window.innerWidth <= 820 || (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0)),
+): number {
+  const cores =
+    typeof hardwareConcurrency === "number" &&
+    Number.isFinite(hardwareConcurrency) &&
+    hardwareConcurrency > 0
+      ? hardwareConcurrency
+      : 4;
+  const maxThreads = isMobile ? 4 : 6;
+  return Math.min(maxThreads, Math.max(2, Math.floor(cores / 2)));
+}
 
 export const VERIFIED_MODELS: readonly ModelEntry[] = [
   {

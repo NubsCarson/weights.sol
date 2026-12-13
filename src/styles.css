@@ -633,6 +633,10 @@ textarea:focus-visible {
   gap: 6px;
 }
 
+.top-bar-left {
+  min-width: 0;
+}
+
 .app-shell[data-sidebar-open="true"] .sidebar-open-btn {
   display: none;
 }
@@ -640,12 +644,15 @@ textarea:focus-visible {
 /* Model Picker Trigger & Flat ChatGPT Popover */
 .model-picker-wrap {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .model-picker-btn {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  max-width: 100%;
   padding: 7px 12px;
   border: 0;
   border-radius: 10px;
@@ -656,6 +663,11 @@ textarea:focus-visible {
   letter-spacing: -0.01em;
   white-space: nowrap;
   transition: background-color 120ms ease;
+}
+
+.model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .model-picker-btn:hover {
@@ -706,6 +718,10 @@ textarea:focus-visible {
   gap: 8px;
   padding: 10px 10px 8px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.model-popover-head .icon-btn-sm {
+  flex-shrink: 0;
 }
 
 .segmented-control {
@@ -912,6 +928,7 @@ textarea:focus-visible {
 }
 
 .popover-sig-btn {
+  flex-shrink: 0;
   padding: 6px 11px;
   border-radius: 8px;
   border: 0;
@@ -1328,12 +1345,17 @@ textarea:focus-visible {
   background-color: var(--bg-code);
 }
 
+.code-block[data-preview="true"] {
+  border-color: var(--border-strong);
+}
+
 .code-block-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 7px 12px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: 12px;
   color: var(--text-secondary);
@@ -1350,21 +1372,41 @@ textarea:focus-visible {
   gap: 6px;
 }
 
+.code-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-main);
+}
+
 .code-action-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 3px 8px;
+  min-height: 32px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
+  font-weight: 500;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .code-action-btn:hover {
   background-color: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.code-tab-btn[data-active="true"] {
+  background-color: var(--bg-active);
+  color: var(--text-primary);
+  font-weight: 550;
 }
 
 .code-block-pre {
@@ -1378,25 +1420,17 @@ textarea:focus-visible {
 }
 
 .preview-box {
-  border-top: 1px solid var(--border-subtle);
-  background-color: var(--bg-main);
-}
-
-.preview-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 12px;
-  color: var(--text-muted);
+  padding: 10px;
+  background-color: var(--bg-code);
 }
 
 .preview-frame {
   display: block;
   width: 100%;
-  height: 240px;
-  border: 0;
+  min-height: 260px;
+  height: 280px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
   background: #ffffff;
 }
 
@@ -1787,12 +1821,21 @@ textarea:focus-visible {
 
 .modal-card {
   width: min(440px, 100%);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
   border-radius: 20px;
   border: 1px solid var(--border-strong);
   background-color: var(--bg-elevated);
   color: var(--text-primary);
   box-shadow: var(--shadow-popover);
-  overflow: hidden;
+}
+
+.modal-card,
+.modal-guide,
+.modal-settings-clean {
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .modal-confirm {
@@ -1922,6 +1965,7 @@ textarea:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  min-height: 38px;
   padding: 8px 10px;
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
@@ -1929,6 +1973,8 @@ textarea:focus-visible {
   color: var(--text-primary);
   font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
+  text-align: center;
   text-decoration: none;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
@@ -2618,5 +2664,86 @@ textarea:focus-visible {
   .composer-chip {
     padding: 0 10px;
     font-size: 12.5px;
+  }
+}
+
+@media (max-width: 768px) {
+  .prompt-input,
+  .modal-input,
+  .popover-sig-input,
+  .history-edit-input {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  .model-popover {
+    position: fixed;
+    top: var(--popover-top, 100px);
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - var(--popover-top, 100px) - 12px);
+  }
+
+  .modal-backdrop {
+    padding: 12px;
+  }
+
+  .modal-guide {
+    padding: 20px 18px 18px;
+    gap: 16px;
+  }
+
+  .guide-list {
+    gap: 12px;
+  }
+
+  .guide-source-link {
+    padding: 8px;
+    gap: 4px;
+    font-size: 12px;
+  }
+
+  .modal-settings-clean {
+    padding: 20px 18px 18px;
+    gap: 16px;
+  }
+
+  .setting-row-inline:has(.segmented-control) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .setting-row-inline .segmented-control {
+    width: 100%;
+  }
+
+  .setting-row-inline .segmented-control .seg-btn {
+    flex: 1 1 0;
+    text-align: center;
+    padding: 6px 8px;
+  }
+
+  .msg-assistant-layout {
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .assistant-avatar {
+    width: 22px;
+    height: 22px;
+    margin-top: 0;
+  }
+
+  .assistant-avatar svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .msg-assistant-body {
+    width: 100%;
   }
 }

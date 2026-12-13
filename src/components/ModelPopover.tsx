@@ -57,6 +57,14 @@ export function ModelPopover({
   useEffect(() => {
     if (!open) return;
 
+    function updatePopoverTop() {
+      const panel = panelRef.current;
+      const trigger = document.querySelector("[data-model-picker-trigger='true']");
+      if (!panel || !trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      panel.style.setProperty("--popover-top", `${Math.max(56, Math.round(rect.bottom + 6))}px`);
+    }
+
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         onClose();
@@ -71,9 +79,12 @@ export function ModelPopover({
       onClose();
     }
 
+    updatePopoverTop();
+    window.addEventListener("resize", updatePopoverTop);
     document.addEventListener("keydown", handleKeyDown);
     document.addEventListener("mousedown", handlePointerDown);
     return () => {
+      window.removeEventListener("resize", updatePopoverTop);
       document.removeEventListener("keydown", handleKeyDown);
       document.removeEventListener("mousedown", handlePointerDown);
     };

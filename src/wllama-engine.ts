@@ -1,12 +1,13 @@
-import { Wllama } from "@wllama/wllama";
+import { Wllama, WllamaAbortError, WllamaRuntimeError } from "@wllama/wllama";
 import {
   DEFAULT_GATEWAY,
   DEFAULT_MAX_TOKENS_FAST,
   DEFAULT_MAX_TOKENS_THINKING,
   DEFAULT_N_CTX,
-  DEFAULT_N_THREADS,
+  DEFAULT_REASONING_BUDGET_TOKENS,
   WLLAMA_COMPAT_WASM_SIG,
   WLLAMA_WASM_SIG,
+  resolveDefaultThreads,
 } from "./config.ts";
 import { isLoopbackHost, isValidSignature, normalizeBaseUrl } from "./forever-magnet.ts";
 import { downloadAndVerifyGgufBlob, verifyGgufHeader } from "./gguf-verify.ts";
@@ -135,6 +136,13 @@ export class BrowserWeightEngine {
       throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
     }
     const instance = this.ensureInstance(options.wasmGateway);
+    const baseLoadParams = {
+      n_threads: resolveDefaultThreads(),
+      n_ctx: nCtx,
+      n_parallel: 1,
+      reasoning_format: "deepseek" as const,
+      reasoning_budget_tokens: DEFAULT_REASONING_BUDGET_TOKENS,
+    };
 
     if (options.strictSha256 && options.expectedSha256) {
       options.onProgress?.({
@@ -168,11 +176,7 @@ export class BrowserWeightEngine {
         message: "SHA-256 verified. Initializing WebAssembly runtime...",
       });
 
-      await instance.loadModel([verified.blob], {
-        n_threads: DEFAULT_N_THREADS,
-        n_ctx: nCtx,
-        reasoning_format: "deepseek",
-      });
+      await instance.loadModel([verified.blob], baseLoadParams);
 
       options.onProgress?.({
         phase: "ready",
@@ -193,9 +197,7 @@ export class BrowserWeightEngine {
     });
 
     const loadParams = {
-      n_threads: DEFAULT_N_THREADS,
-      n_ctx: nCtx,
-      reasoning_format: "deepseek" as const,
+      ...baseLoadParams,
       signal: options.signal,
       progressCallback: ({ loaded, total }: { loaded: number; total: number }) => {
         options.onProgress?.({
@@ -294,6 +296,7 @@ export class BrowserWeightEngine {
         stream: true,
         max_tokens: maxTokens,
         temperature: options.temperature ?? (enableThinking ? 0.6 : 0.55),
+        ...(enableThinking ? { repeat_penalty: 1.1 } : {}),
         timings_per_token: true,
         chat_template_kwargs: {
           enable_thinking: enableThinking,
@@ -345,13 +348,26 @@ export class BrowserWeightEngine {
         },
       });
     } catch (error) {
-      const isAbort =
-        options.abortSignal?.aborted ||
-        (error instanceof Error && error.name === "AbortError");
-      if (isAbort) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const isRuntimeCrash =
+        error instanceof WllamaRuntimeError ||
+        (error instanceof Error && error.name === "RuntimeError") ||
+        /\(ABORT\)|out of memory|oom|memory access|unreachable/i.test(rawMessage);
+      const isUserAbort =
+        !isRuntimeCrash &&
+        (Boolean(options.abortSignal?.aborted) ||
+          error instanceof WllamaAbortError ||
+          (error instanceof Error && error.name === "AbortError"));
+      if (isUserAbort) {
         aborted = true;
       } else {
-        throw error;
+        await this.unload();
+        if (isRuntimeCrash) {
+          throw new Error(
+            `Model worker crashed (${rawMessage || "WASM runtime abort"}). Model unloaded; send again to reload or pick a smaller model.`,
+          );
+        }
+        throw error instanceof Error ? error : new Error(rawMessage);
       }
     }
 

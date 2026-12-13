@@ -43,6 +43,7 @@ import {
 } from "./components/VoiceDock.tsx";
 import {
   BOARD_PDA,
+  DEFAULT_MAX_TOKENS_THINKING,
   FOREVER_MAGNET_URL,
   IQLABS_URL,
   MOBILE_SAFE_MAX_BYTES,
@@ -156,6 +157,9 @@ export function App() {
   const [thinkingEnabled, setThinkingEnabled] = useState(false);
 
   const [chats, setChats] = useState<ChatThread[]>(() => loadSavedChats());
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
+  const saveTimerRef = useRef<number | null>(null);
   const [activeChat, setActiveChat] = useState<ChatThread>(() => createChatThread());
   const activeChatRef = useRef(activeChat);
   activeChatRef.current = activeChat;
@@ -187,8 +191,38 @@ export function App() {
     : null;
 
   useEffect(() => {
-    saveChats(chats);
-  }, [chats]);
+    if (!generating) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      saveChats(chats);
+      return;
+    }
+    if (saveTimerRef.current === null) {
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        saveChats(chatsRef.current);
+      }, 400);
+    }
+  }, [chats, generating]);
+
+  useEffect(() => {
+    const flushPendingSave = () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        saveChats(chatsRef.current);
+      }
+    };
+    window.addEventListener("pagehide", flushPendingSave);
+    window.addEventListener("beforeunload", flushPendingSave);
+    return () => {
+      window.removeEventListener("pagehide", flushPendingSave);
+      window.removeEventListener("beforeunload", flushPendingSave);
+      flushPendingSave();
+    };
+  }, []);
 
   useEffect(() => {
     saveSettings(settings);
@@ -275,6 +309,19 @@ export function App() {
     });
   }
 
+  function preserveOrDropFailedMessage(assistantId: string) {
+    commitActiveThread((prev) => ({
+      ...prev,
+      messages: prev.messages.flatMap((item) => {
+        if (item.id !== assistantId) return [item];
+        const hasPartial =
+          item.content.trim().length > 0 ||
+          Boolean(item.thinking && item.thinking.trim().length > 0);
+        return hasPartial ? [{ ...item, isStreaming: false, isThinkingOpen: false }] : [];
+      }),
+    }));
+  }
+
   async function performLoadModel(model: ModelEntry): Promise<boolean> {
     const primaryUrl = resolveModelUrl(model, settings.primaryGateway, isLocalPreview);
     const fallbackUrl =
@@ -329,6 +376,9 @@ export function App() {
             },
           });
           if (controller.signal.aborted) {
+            if (!engineRef.current?.isLoaded()) {
+              setLoadedModelId(null);
+            }
             return false;
           }
           setLoadedModelId(model.id);
@@ -336,10 +386,16 @@ export function App() {
           return true;
         } catch (error) {
           if (controller.signal.aborted) {
+            if (!engineRef.current?.isLoaded()) {
+              setLoadedModelId(null);
+            }
             return false;
           }
           lastError = error;
         }
+      }
+      if (!engineRef.current?.isLoaded()) {
+        setLoadedModelId(null);
       }
       if (controller.signal.aborted) return false;
       setRuntimeError(
@@ -606,12 +662,10 @@ export function App() {
         modelName,
       };
     } catch (error) {
-      if (!signal.aborted) {
-        commitActiveThread((prev) => ({
-          ...prev,
-          messages: prev.messages.filter((item) => item.id !== assistantId),
-        }));
+      if (!engineRef.current?.isLoaded()) {
+        setLoadedModelId(null);
       }
+      preserveOrDropFailedMessage(assistantId);
       throw error;
     } finally {
       setGenerating(false);
@@ -697,7 +751,7 @@ export function App() {
 
     const useThinking = Boolean(targetModel.supportsThinking) && thinkingEnabled;
     const effectiveMaxTokens = useThinking
-      ? Math.max(settings.maxTokens, 1536)
+      ? Math.max(settings.maxTokens, DEFAULT_MAX_TOKENS_THINKING)
       : settings.maxTokens;
     const activeSystemPrompt = useThinking
       ? `${SYSTEM_PROMPT} Keep your internal thinking brief (2 to 4 concise sentences) before writing a clear final answer.`
@@ -757,15 +811,16 @@ export function App() {
       }));
       setLiveTokPerSec(result.tokensPerSecond);
     } catch (error) {
-      if (!controller.signal.aborted) {
+      const engineCrashed = !engineRef.current?.isLoaded();
+      if (engineCrashed) {
+        setLoadedModelId(null);
+      }
+      if (!controller.signal.aborted || engineCrashed) {
         const message =
           error instanceof Error ? error.message : "Something went wrong while generating a reply.";
         setRuntimeError(message);
-        commitActiveThread((prev) => ({
-          ...prev,
-          messages: prev.messages.filter((item) => item.id !== assistantId),
-        }));
       }
+      preserveOrDropFailedMessage(assistantId);
     } finally {
       setGenerating(false);
     }
