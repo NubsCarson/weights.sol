@@ -11,6 +11,7 @@ import { DEFAULT_SOLANA_RPC, sanitizeHttpUrl } from "../settings.ts";
 import {
   connectSolanaWallet,
   disconnectSolanaWallet,
+  formatSol,
   getActiveWallet,
   listSolanaWallets,
   onWalletsChanged,
@@ -34,10 +35,6 @@ export interface InscribedImageRecord {
   readonly sig: string;
   readonly owner: string;
   readonly refundedLamports: number;
-}
-
-function formatSolInline(lamports: number): string {
-  return (Math.max(0, lamports) / 1_000_000_000).toFixed(4);
 }
 
 export function InscribeModal({
@@ -123,7 +120,8 @@ export function InscribeModal({
     };
   }, []);
 
-  // Load lazy inscription helper module on modal mount.
+  // Load lazy inscription helper module once on modal mount.
+  const initialInscriptionRef = useRef(image.inscription);
   useEffect(() => {
     let cancelled = false;
     void import("../iq-inscribe.ts")
@@ -131,8 +129,9 @@ export function InscribeModal({
         if (cancelled) return;
         modRef.current = mod;
         setModReady(true);
-        if (image.inscription) {
-          setLinks(mod.buildInscriptionLinks(image.inscription.sig, image.inscription.owner));
+        const initial = initialInscriptionRef.current;
+        if (initial) {
+          setLinks(mod.buildInscriptionLinks(initial.sig, initial.owner));
         }
       })
       .catch((error) => {
@@ -146,7 +145,7 @@ export function InscribeModal({
     return () => {
       cancelled = true;
     };
-  }, [image.inscription]);
+  }, []);
 
   // Encode active image to adaptive WebP (0.85 -> 0.75 if 10-12 chunks drop to <= 9).
   useEffect(() => {
@@ -328,9 +327,18 @@ export function InscribeModal({
       });
       setStrandedLamports(0);
       setBurnerMayHoldSol(false);
+      setQuote((prev) =>
+        prev
+          ? {
+              ...prev,
+              burnerBalanceLamports: 0,
+              topUpShortfallLamports: prev.cost.totalFundingLamports,
+            }
+          : prev,
+      );
       setSweepNotice(
         refundedLamports > 0
-          ? `Swept ${formatSolInline(refundedLamports)} SOL back to your wallet.`
+          ? `Swept ${formatSol(refundedLamports)} SOL back to your wallet.`
           : "Burner balance is already empty (nothing left to sweep).",
       );
     } catch (error) {
@@ -431,7 +439,7 @@ export function InscribeModal({
                 <span>
                   Indexed on your IQ profile ({shortenSolanaAddress(successRecord.owner)}).
                   {successRecord.refundedLamports > 0
-                    ? ` Swept ${formatSolInline(successRecord.refundedLamports)} SOL cushion back.`
+                    ? ` Swept ${formatSol(successRecord.refundedLamports)} SOL cushion back.`
                     : ""}
                 </span>
               </div>
@@ -519,19 +527,19 @@ export function InscribeModal({
                   <div className="inscribe-cost-row">
                     <span>Protocol + network ({displayCost.chunks} {displayCost.chunks === 1 ? "chunk" : "chunks"})</span>
                     <span className="inscribe-cost-val">
-                      ~{formatSolInline(displayCost.protocolFeeLamports + displayCost.networkLamports)} SOL
+                      ~{formatSol(displayCost.protocolFeeLamports + displayCost.networkLamports)} SOL
                     </span>
                   </div>
                   {displayCost.sessionRentLamports > 0 ? (
                     <div className="inscribe-cost-row">
                       <span>Session rent (10+ chunks)</span>
                       <span className="inscribe-cost-val">
-                        ~{formatSolInline(displayCost.sessionRentLamports)} SOL
+                        ~{formatSol(displayCost.sessionRentLamports)} SOL
                       </span>
                     </div>
                   ) : null}
                   <div className="inscribe-cost-row">
-                    <span>One-time IQ burner setup</span>
+                    <span>IQ burner setup</span>
                     <span
                       className={
                         quote?.burnerChecked && quote.isReturningUser
@@ -542,21 +550,21 @@ export function InscribeModal({
                       {quote?.burnerChecked
                         ? quote.isReturningUser
                           ? "0 SOL (returning user)"
-                          : `~${formatSolInline(displayCost.initRentLamports)} SOL`
-                        : `0 SOL returning / ~${formatSolInline(displayCost.initRentLamports)} SOL new`}
+                          : `~${formatSol(displayCost.initRentLamports)} SOL`
+                        : `0 SOL returning / ~${formatSol(displayCost.initRentLamports)} SOL new`}
                     </span>
                   </div>
                   <div className="inscribe-cost-row inscribe-cost-muted">
                     <span>Refundable funding cushion (sweeps back)</span>
                     <span className="inscribe-cost-val">
-                      +{formatSolInline(displayCost.cushionLamports)} SOL
+                      +{formatSol(displayCost.cushionLamports)} SOL
                     </span>
                   </div>
                   {quote && quote.burnerBalanceLamports > 5_000 ? (
                     <div className="inscribe-cost-row inscribe-cost-ok">
                       <span>Existing burner balance</span>
                       <span className="inscribe-cost-val inscribe-cost-inline-action">
-                        -{formatSolInline(quote.burnerBalanceLamports)} SOL
+                        -{formatSol(quote.burnerBalanceLamports)} SOL
                         {!isBusy ? (
                           <button
                             type="button"
@@ -777,7 +785,7 @@ export function InscribeModal({
                       >
                         <span>
                           {strandedLamports > 5_000
-                            ? `Sweep ${formatSolInline(strandedLamports)} SOL`
+                            ? `Sweep ${formatSol(strandedLamports)} SOL`
                             : "Sweep burner SOL"}
                         </span>
                       </button>

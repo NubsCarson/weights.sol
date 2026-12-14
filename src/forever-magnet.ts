@@ -38,6 +38,13 @@ export function getDeviceCompatibility(bytes: number): "phone-desktop" | "deskto
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "Unknown size";
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    const kib = bytes / 1024;
+    return `${Number.isInteger(kib) ? kib : kib.toFixed(1)} KiB`;
+  }
   const mib = bytes / (1024 * 1024);
   if (mib >= 1024) {
     return `${(mib / 1024).toFixed(2)} GiB`;

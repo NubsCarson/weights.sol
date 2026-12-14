@@ -4,8 +4,8 @@
 // keeping initial Chat and Image Studio bundles at +0 KB.
 
 import type { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
-import { DEFAULT_SOLANA_RPC } from "./settings.ts";
-import type { SolanaWalletAdapter } from "./solana-wallets.ts";
+import { DEFAULT_SOLANA_RPC, sanitizeHttpUrl } from "./settings.ts";
+import { formatSol, type SolanaWalletAdapter } from "./solana-wallets.ts";
 
 export const IQ_PROGRAM_ID = "9KLLchQVJpGkw4jPuUmnvqESdR7mtNCYr3qS4iQLabs";
 export const IQ_DB_ROOT_LABEL = "iq6900-codein-feed-v1";
@@ -13,13 +13,11 @@ export const IQ_FEED_TABLE_LABEL = "global-feed";
 export const IQ_FEED_TABLE_PDA = "3p1BeC2h2YeR51n4yGp4shv21P6QQ6q6phev2JDN54gA";
 export const IQ_BURNER_DERIVE_MESSAGE =
   "IQ6900 code-in burner v1. Sign to unlock your inscription wallet. This costs nothing and never leaves your browser.";
-export const DEFAULT_INSCRIBE_RPC = DEFAULT_SOLANA_RPC;
 export const GATEWAY_NOTIFY_URLS = [
   `https://gateway.iqlabs.dev/table/${IQ_FEED_TABLE_PDA}/notify`,
   `https://gateway.solanainternet.com/table/${IQ_FEED_TABLE_PDA}/notify`,
 ] as const;
 
-export const LAMPORTS_PER_SOL = 1_000_000_000;
 const TX_FEE = 5_000;
 const CHUNK_BYTES = 3_600;
 const INLINE_MAX_BYTES = 3_000;
@@ -230,10 +228,6 @@ export function buildInscriptionLinks(sig: string, owner: string): InscriptionLi
   };
 }
 
-function formatSol(lamports: number): string {
-  return (Math.max(0, lamports) / LAMPORTS_PER_SOL).toFixed(4);
-}
-
 function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality?: number): Promise<Blob | null> {
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), mime, quality);
@@ -371,22 +365,17 @@ function createRpcFetch(isCustomRpc: boolean): typeof fetch {
   };
 }
 
-function resolveRpcUrl(rpcUrl?: string): string {
-  const trimmed = rpcUrl?.trim();
-  return trimmed && /^https?:\/\//i.test(trimmed) ? trimmed : DEFAULT_INSCRIBE_RPC;
-}
-
 async function createConnection(rpcUrl?: string): Promise<{
   readonly connection: Connection;
   readonly resolvedRpc: string;
   readonly deps: SolanaDeps;
 }> {
   const deps = await loadSolanaDeps();
-  const resolvedRpc = resolveRpcUrl(rpcUrl);
+  const resolvedRpc = sanitizeHttpUrl(rpcUrl, DEFAULT_SOLANA_RPC);
   deps.iqSdk.setRpcUrl(resolvedRpc);
   const connection = new deps.web3.Connection(resolvedRpc, {
     commitment: "confirmed",
-    fetch: createRpcFetch(resolvedRpc !== DEFAULT_INSCRIBE_RPC),
+    fetch: createRpcFetch(resolvedRpc !== DEFAULT_SOLANA_RPC),
   });
   return { connection, resolvedRpc, deps };
 }
@@ -548,11 +537,13 @@ async function topUpBurner(
   targetLamports: number,
   rentMin: number,
   deps: SolanaDeps,
+  onNeedFunding?: () => void,
 ): Promise<boolean> {
   const initialHave = await connection.getBalance(burnerPubkey);
   const initialNeed = Math.max(0, targetLamports - initialHave);
   if (initialNeed === 0) return false;
 
+  onNeedFunding?.();
   const walletBalance = await connection.getBalance(ownerPubkey);
   const solNeed = initialNeed + TX_FEE + rentMin;
   if (walletBalance < solNeed) {
@@ -752,12 +743,6 @@ export async function inscribeImageToProfile({
     rentMin: baseline.rentMin,
   });
 
-  onProgress?.({
-    stage: "funding",
-    label: "Approve funding transfer in your wallet...",
-    percent: 22,
-  });
-
   const funded = await topUpBurner(
     connection,
     wallet,
@@ -766,6 +751,13 @@ export async function inscribeImageToProfile({
     cost.totalFundingLamports,
     baseline.rentMin,
     deps,
+    () => {
+      onProgress?.({
+        stage: "funding",
+        label: "Approve funding transfer in your wallet...",
+        percent: 22,
+      });
+    },
   );
   if (funded || (await connection.getBalance(burner.publicKey)) > TX_FEE) {
     onBurnerFunded?.();

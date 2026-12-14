@@ -56,6 +56,7 @@ import {
   connectSolanaWallet,
   disconnectSolanaWallet,
   encodeBase58,
+  formatSol,
   getActiveWallet,
   listSolanaWallets,
   onWalletsChanged,
@@ -90,6 +91,10 @@ describe("weights.sol core logic", () => {
     expect(getDeviceCompatibility(229_309_376)).toBe("phone-desktop");
     expect(getDeviceCompatibility(350 * 1024 * 1024)).toBe("phone-desktop");
     expect(getDeviceCompatibility(396_705_472)).toBe("desktop-recommended");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(2048)).toBe("2 KiB");
+    expect(formatBytes(31_232)).toBe("30.5 KiB");
+    expect(formatBytes(49_356)).toBe("48.2 KiB");
     expect(formatBytes(229_309_376)).toBe("218.7 MiB");
     expect(formatBytes(1_280_835_840)).toBe("1.19 GiB");
   });
@@ -665,6 +670,9 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     expect(shortenSolanaAddress(SAMPLE_OWNER)).toBe(
       `${SAMPLE_OWNER.slice(0, 4)}...${SAMPLE_OWNER.slice(-4)}`,
     );
+    expect(formatSol(0)).toBe("0.0000");
+    expect(formatSol(10_890_880)).toBe("0.0109");
+    expect(formatSol(69_307_680)).toBe("0.0693");
   });
 
   it("prefers injected Phantom/Backpack, falls back to Wallet Standard, enforces mainnet, and handles disconnect", async () => {

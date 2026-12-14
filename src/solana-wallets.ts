@@ -530,3 +530,7 @@ export function shortenSolanaAddress(address: string): string {
   if (address.length <= 12) return address;
   return `${address.slice(0, 4)}...${address.slice(-4)}`;
 }
+
+export function formatSol(lamports: number): string {
+  return (Math.max(0, lamports) / 1_000_000_000).toFixed(4);
+}

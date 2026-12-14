@@ -2637,6 +2637,12 @@ textarea:focus-visible {
   width: min(468px, 100%);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-inscribe .modal-header,
+.modal-inscribe .modal-footer {
+  flex-shrink: 0;
 }
 
 .inscribe-title-wrap {
@@ -2644,6 +2650,12 @@ textarea:focus-visible {
 }
 
 .inscribe-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
   gap: 14px;
 }
 
