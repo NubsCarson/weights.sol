@@ -46,7 +46,7 @@ All artifacts are permanently inscribed on Solana mainnet (`txv1`) and streamabl
 
 ### On-Chain Site Source (IQ Git)
 
-- **IQ Git repo (`weights.sol.site`) V2.0 tree sig:** `4f3csgjjPBckvSC6Ec9JxL3nwznF8fMjFGfxdbW9z7yjbf1ed4y3PGyqk7UAUmX4A5XsrViGM3rAdoJHn6R9sSVM`
+- **IQ Git repo (`weights.sol.site`) V2.1 tree sig:** `4JBCb9MCUyqf5QgERfskL1qwuE8LitHQVTnwHK64CDqhFVR3CCVak54EbGsQVwBu3EvHRodXDnYZyobL1iutpG3s`
 
 ## Offline Verification (`curl` + `shasum`)
 
