@@ -47,6 +47,8 @@ import {
   buildInscriptionLinks,
   countInscriptionChunks,
   estimateInscriptionCost,
+  fetchLiveRentBaseline,
+  quoteInscription,
 } from "../src/iq-inscribe.ts";
 import { parseMarkdownBlocks, tokenizeInlineMarkdown } from "../src/markdown.ts";
 import { buildCurlLlamaSnippet } from "../src/snippets.ts";
@@ -72,11 +74,13 @@ import {
 } from "../src/thinking.ts";
 import {
   SDXS_SIGMA,
+  SdxsImageEngine,
   computeSdxsEulerStep,
   generateGaussianLatents,
   nchwFloatToRgba,
   resolveOrtWasmUrls,
   resolveSdxsAssetUrls,
+  shouldUseLowMemoryStaging,
 } from "../src/sdxs-engine.ts";
 import { cleanTextForVoice } from "../src/voice-engine.ts";
 import { resolveWllamaWasmUrls } from "../src/wllama-engine.ts";
@@ -276,8 +280,26 @@ describe("weights.sol core logic", () => {
     expect(sanitizeHttpUrl("https://custom.gateway.example/", DEFAULT_SETTINGS.primaryGateway)).toBe(
       "https://custom.gateway.example",
     );
+    expect(sanitizeHttpUrl("http://127.0.0.1:8899", DEFAULT_SETTINGS.solanaRpcUrl)).toBe(
+      "http://127.0.0.1:8899",
+    );
+    expect(sanitizeHttpUrl("http://127.0.0.1:8899/", DEFAULT_SETTINGS.solanaRpcUrl)).toBe(
+      "http://127.0.0.1:8899",
+    );
+    expect(sanitizeHttpUrl("http://localhost:8899", DEFAULT_SETTINGS.solanaRpcUrl)).toBe(
+      "http://localhost:8899",
+    );
     expect(sanitizeHttpUrl("javascript:alert(1)", DEFAULT_SETTINGS.primaryGateway)).toBe(
       DEFAULT_SETTINGS.primaryGateway,
+    );
+    expect(sanitizeHttpUrl("ws://127.0.0.1:8900", DEFAULT_SETTINGS.solanaRpcUrl)).toBe(
+      DEFAULT_SETTINGS.solanaRpcUrl,
+    );
+    expect(sanitizeHttpUrl("file:///etc/passwd", DEFAULT_SETTINGS.solanaRpcUrl)).toBe(
+      DEFAULT_SETTINGS.solanaRpcUrl,
+    );
+    expect(sanitizeHttpUrl("data:text/plain,hi", DEFAULT_SETTINGS.solanaRpcUrl)).toBe(
+      DEFAULT_SETTINGS.solanaRpcUrl,
     );
 
     const normalized = normalizeSettings({
@@ -552,6 +574,355 @@ describe("weights.sol core logic", () => {
     const rgba = nchwFloatToRgba(new Float32Array([-1, -2, 0, 2, 1, 0.5]), 2, 1);
     expect(Array.from(rgba)).toEqual([0, 128, 255, 255, 0, 255, 191, 255]);
   });
+
+  it("detects mobile and low-RAM devices cleanly for invisible sequential SDXS staging", () => {
+    expect(
+      shouldUseLowMemoryStaging({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1",
+        deviceMemory: undefined,
+        coarsePointer: true,
+      }),
+    ).toBe(true);
+
+    // iPadOS desktop-class UA still exposes a coarse primary pointer.
+    expect(
+      shouldUseLowMemoryStaging({
+        userAgent:
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
+        deviceMemory: undefined,
+        coarsePointer: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldUseLowMemoryStaging({
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        deviceMemory: 8,
+        coarsePointer: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldUseLowMemoryStaging({
+        userAgent: "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/131.0.0.0",
+        deviceMemory: 4,
+        coarsePointer: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldUseLowMemoryStaging({
+        userAgent:
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
+        deviceMemory: undefined,
+        coarsePointer: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldUseLowMemoryStaging({
+        userAgent:
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        deviceMemory: 8,
+        coarsePointer: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldUseLowMemoryStaging({
+        userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0",
+        deviceMemory: 0,
+        coarsePointer: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("stages CLIP -> release -> UNet -> release -> VAE sequentially on mobile with OPFS reuse and WebGPU fallback", async () => {
+    const encoder = new TextEncoder();
+    const vocabPayload = encoder.encode(
+      JSON.stringify({
+        "<|startoftext|>": CLIP_BOS_TOKEN_ID,
+        "<|endoftext|>": CLIP_EOS_TOKEN_ID,
+        "c": 1,
+        "a": 2,
+        "t</w>": 3,
+        "ca": 4,
+        "cat</w>": 5,
+      }),
+    );
+    const mergesPayload = encoder.encode("#version: 0.2\nc a\nca t</w>\n");
+    const vaePayload = new Uint8Array([0x01, 0x01, 0x01, 0x01]);
+    const textPayload = new Uint8Array([0x02, 0x02, 0x02, 0x02]);
+    const unetPayload = new Uint8Array([0x03, 0x03, 0x03, 0x03]);
+
+    const payloadBySuffix: ReadonlyArray<readonly [string, Uint8Array]> = [
+      ["vocab.json", vocabPayload],
+      ["merges.txt", mergesPayload],
+      ["vae_decoder.onnx", vaePayload],
+      ["cm_text_encoder.onnx", textPayload],
+      ["cm_unet.onnx", unetPayload],
+    ];
+    const expectedSizeByCacheName = new Map<string, number>();
+    for (const asset of SDXS_IMAGE_MODEL.assets) {
+      const cacheName = `${asset.sha256.slice(0, 16).toLowerCase()}-${asset.filename}`;
+      expectedSizeByCacheName.set(cacheName, asset.bytes);
+    }
+
+    const opfsFiles = new Map<string, Uint8Array>();
+    const opfsDir = {
+      getFileHandle: async (name: string, opts?: { create?: boolean }) => {
+        if (!opfsFiles.has(name) && !opts?.create) {
+          throw new DOMException("Not found", "NotFoundError");
+        }
+        return {
+          getFile: async () => {
+            const stored = opfsFiles.get(name);
+            if (!stored) throw new DOMException("Not found", "NotFoundError");
+            return {
+              size: expectedSizeByCacheName.get(name) ?? stored.byteLength,
+              arrayBuffer: async () => stored.slice().buffer,
+            };
+          },
+          createWritable: async () => {
+            let written = new Uint8Array(0);
+            return {
+              write: async (data: Uint8Array) => {
+                written = new Uint8Array(data);
+              },
+              close: async () => {
+                opfsFiles.set(name, written);
+              },
+              abort: async () => {},
+            };
+          },
+        };
+      },
+      removeEntry: async (name: string) => {
+        opfsFiles.delete(name);
+      },
+    };
+
+    const events: string[] = [];
+    let failUnetOnWebgpu = false;
+    const tagToName = (bytes: Uint8Array) =>
+      bytes[0] === 0x01 ? "vaeDecoder" : bytes[0] === 0x02 ? "textEncoder" : "unet";
+
+    class FakeTensor {
+      public readonly type: string;
+      public readonly data: Float32Array | BigInt64Array;
+      public readonly dims: readonly number[];
+      public constructor(
+        type: string,
+        data: Float32Array | BigInt64Array,
+        dims: readonly number[],
+      ) {
+        this.type = type;
+        this.data = data;
+        this.dims = dims;
+      }
+      public dispose(): void {}
+    }
+
+    const fakeOrt = {
+      env: { wasm: { simd: true, numThreads: 1, wasmPaths: {}, wasmBinary: undefined }, logLevel: "error" },
+      Tensor: FakeTensor,
+      InferenceSession: {
+        create: async (
+          bytes: Uint8Array,
+          opts: { readonly executionProviders: readonly string[]; readonly graphOptimizationLevel: string },
+        ) => {
+          const name = tagToName(bytes);
+          const backend = opts.executionProviders[0];
+          events.push(`create:${name}:${opts.graphOptimizationLevel}:${backend}`);
+          if (name === "unet" && backend === "webgpu" && failUnetOnWebgpu) {
+            throw new Error("Simulated mobile WebGPU UNet OOM");
+          }
+          return {
+            run: async () => {
+              events.push(`run:${name}:${backend}`);
+              if (name === "textEncoder") {
+                return {
+                  last_hidden_state: new FakeTensor("float32", new Float32Array(77 * 4).fill(0.25), [1, 77, 4]),
+                };
+              }
+              if (name === "unet") {
+                return {
+                  out_sample: new FakeTensor("float32", new Float32Array(4 * 64 * 64).fill(0.1), [1, 4, 64, 64]),
+                };
+              }
+              return {
+                image: new FakeTensor("float32", new Float32Array(3 * 512 * 512).fill(0.0), [1, 3, 512, 512]),
+              };
+            },
+            release: async () => {
+              events.push(`release:${name}:${backend}`);
+            },
+          };
+        },
+      },
+    };
+
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      const matched = payloadBySuffix.find(([suffix]) => url.endsWith(suffix));
+      if (!matched) {
+        return new Response("not found", { status: 404 });
+      }
+      const bytes = matched[1];
+      return new Response(bytes.slice().buffer, {
+        status: 200,
+        headers: { "content-length": String(bytes.byteLength) },
+      });
+    });
+
+    vi.doMock("onnxruntime-web/webgpu", () => fakeOrt);
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("window", {
+      location: { hostname: "127.0.0.1" },
+      matchMedia: () => ({ matches: true }),
+    });
+    vi.stubGlobal("navigator", {
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+      hardwareConcurrency: 6,
+      maxTouchPoints: 5,
+      storage: {
+        getDirectory: async () => ({
+          getDirectoryHandle: async () => opfsDir,
+        }),
+      },
+      gpu: {
+        requestAdapter: async () => ({ features: new Set(["shader-f16"]) }),
+      },
+    });
+    vi.stubGlobal("ImageData", class FakeImageData {
+      public readonly data: Uint8ClampedArray;
+      public readonly width: number;
+      public readonly height: number;
+      public constructor(data: Uint8ClampedArray, width: number, height: number) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+    });
+    vi.stubGlobal("document", {
+      baseURI: "http://127.0.0.1:4173/",
+      createElement: () => ({
+        width: 512,
+        height: 512,
+        getContext: () => ({ putImageData: () => {} }),
+        toBlob: (cb: (b: Blob) => void) => cb(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: "image/png" })),
+      }),
+    });
+
+    try {
+      const engine = new SdxsImageEngine();
+      const baseOpts = {
+        primaryGateway: "https://gateway.solanainternet.com",
+        fallbackGateway: "https://gateway.iqlabs.dev",
+        preferLocal: true,
+        strictSha256: false,
+      };
+
+      // Cold mobile load caches all 5 assets in OPFS and only keeps tiny VAE decoder loaded.
+      const loaded = await engine.load(baseOpts);
+      expect(loaded.backend).toBe("webgpu");
+      expect(engine.isLoaded()).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+      expect(opfsFiles.size).toBe(5);
+      expect(events).toEqual(["create:vaeDecoder:basic:webgpu"]);
+
+      // Generation reads textEncoder + unet strictly from OPFS (0 network fetches) and releases CLIP before UNet.
+      events.length = 0;
+      fetchMock.mockClear();
+      const gen1 = await engine.generate({ ...baseOpts, prompt: "cat", seed: 42 });
+      expect(gen1.backend).toBe("webgpu");
+      expect(gen1.blob.type).toBe("image/png");
+      expect(fetchMock).toHaveBeenCalledTimes(0);
+      expect(events).toEqual([
+        "create:textEncoder:basic:webgpu",
+        "run:textEncoder:webgpu",
+        "release:textEncoder:webgpu",
+        "create:unet:basic:webgpu",
+        "run:unet:webgpu",
+        "release:unet:webgpu",
+        "run:vaeDecoder:webgpu",
+      ]);
+      expect(events.indexOf("release:textEncoder:webgpu")).toBeLessThan(
+        events.indexOf("create:unet:basic:webgpu"),
+      );
+
+      // Mid-inference WebGPU failure falls back cleanly to WASM sequential mode with 0 network bytes.
+      events.length = 0;
+      failUnetOnWebgpu = true;
+      const gen2 = await engine.generate({ ...baseOpts, prompt: "cat", seed: 43 });
+      expect(gen2.backend).toBe("wasm");
+      expect(fetchMock).toHaveBeenCalledTimes(0);
+      expect(events).toEqual([
+        "create:textEncoder:basic:webgpu",
+        "run:textEncoder:webgpu",
+        "release:textEncoder:webgpu",
+        "create:unet:basic:webgpu",
+        "release:vaeDecoder:webgpu",
+        "create:vaeDecoder:basic:wasm",
+        "create:textEncoder:basic:wasm",
+        "run:textEncoder:wasm",
+        "release:textEncoder:wasm",
+        "create:unet:basic:wasm",
+        "run:unet:wasm",
+        "release:unet:wasm",
+        "run:vaeDecoder:wasm",
+      ]);
+
+      await engine.unload();
+      expect(engine.isLoaded()).toBe(false);
+
+      // Desktop environment keeps all 3 sessions hot with graphOptimizationLevel "all" and 0 releases on generate.
+      failUnetOnWebgpu = false;
+      events.length = 0;
+      vi.stubGlobal("window", {
+        location: { hostname: "127.0.0.1" },
+        matchMedia: () => ({ matches: false }),
+      });
+      vi.stubGlobal("navigator", {
+        userAgent:
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        deviceMemory: 8,
+        hardwareConcurrency: 10,
+        maxTouchPoints: 0,
+        storage: {
+          getDirectory: async () => ({
+            getDirectoryHandle: async () => opfsDir,
+          }),
+        },
+        gpu: {
+          requestAdapter: async () => ({ features: new Set(["shader-f16"]) }),
+        },
+      });
+      const desktopEngine = new SdxsImageEngine();
+      await desktopEngine.load(baseOpts);
+      expect(events).toEqual([
+        "create:vaeDecoder:all:webgpu",
+        "create:textEncoder:all:webgpu",
+        "create:unet:all:webgpu",
+      ]);
+      events.length = 0;
+      const desktopGen = await desktopEngine.generate({ ...baseOpts, prompt: "cat", seed: 44 });
+      expect(desktopGen.backend).toBe("webgpu");
+      expect(events).toEqual([
+        "run:textEncoder:webgpu",
+        "run:unet:webgpu",
+        "run:vaeDecoder:webgpu",
+      ]);
+      await desktopEngine.unload();
+      expect(desktopEngine.isLoaded()).toBe(false);
+    } finally {
+      vi.doUnmock("onnxruntime-web/webgpu");
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("IQ profile inscription and Solana wallet layer", () => {
@@ -673,6 +1044,84 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     expect(formatSol(0)).toBe("0.0000");
     expect(formatSol(10_890_880)).toBe("0.0109");
     expect(formatSol(69_307_680)).toBe("0.0693");
+    expect(formatSol(25_641_850)).toBe("0.0256");
+  });
+
+  it("fetches live SIMD-0437 Solana rent on pre-connect quote, caches per RPC, supports loopback Surfpool, and falls back when offline", async () => {
+    const requestedSpacesByUrl = new Map<string, number[]>();
+    let offlineShouldFail = true;
+
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://offline-rent.test" && offlineShouldFail) {
+        throw new Error("network unreachable");
+      }
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        readonly method?: string;
+        readonly params?: readonly number[];
+      };
+      expect(body.method).toBe("getMinimumBalanceForRentExemption");
+      const space = Number(body.params?.[0] ?? 0);
+      const list = requestedSpacesByUrl.get(url) ?? [];
+      list.push(space);
+      requestedSpacesByUrl.set(url, list);
+
+      const lamportsPerByte = url === "http://127.0.0.1:8899" ? 2_575 : 2_575;
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: (space + 128) * lamportsPerByte }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1. Live mainnet rate (2575 lamports/byte): ~0.0256 SOL new user init rent, ~0.0006 SOL session rent.
+    const live = await fetchLiveRentBaseline("https://live-rent.test/");
+    expect(live.isLive).toBe(true);
+    expect(live.rentMin).toBe(329_600);
+    expect(live.sessionRent).toBe(571_650);
+    expect(live.initRent).toBe(25_641_850);
+    expect(formatSol(live.initRent)).toBe("0.0256");
+    expect(formatSol(live.sessionRent)).toBe("0.0006");
+    expect(requestedSpacesByUrl.get("https://live-rent.test")?.sort((a, b) => a - b)).toEqual([
+      0, 94, 1146, 4213, 4215,
+    ]);
+
+    // 2. Pre-connect quoteInscription reuses the cached baseline for the same RPC (0 extra RPC calls).
+    fetchMock.mockClear();
+    const quote = await quoteInscription({
+      byteLength: 36_001,
+      owner: null,
+      rpcUrl: "https://live-rent.test",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(quote.burnerChecked).toBe(false);
+    expect(quote.cost.initRentLamports).toBe(25_641_850);
+    expect(quote.cost.sessionRentLamports).toBe(571_650);
+    expect(quote.cost.cushionLamports).toBe(10_329_600);
+
+    // 3. Loopback Surfpool RPC URL is preserved and queried independently.
+    const surfpoolQuote = await quoteInscription({
+      byteLength: 20_000,
+      owner: null,
+      rpcUrl: "http://127.0.0.1:8899/",
+    });
+    expect(surfpoolQuote.cost.initRentLamports).toBe(25_641_850);
+    expect(surfpoolQuote.cost.sessionRentLamports).toBe(0);
+    expect(requestedSpacesByUrl.has("http://127.0.0.1:8899")).toBe(true);
+
+    // 4. Unreachable RPC falls back cleanly to conservative 6960 lamports/byte constants without poisoning cache.
+    const fallback = await fetchLiveRentBaseline("https://offline-rent.test");
+    expect(fallback.isLive).toBe(false);
+    expect(fallback.rentMin).toBe(890_880);
+    expect(fallback.sessionRent).toBe(1_545_120);
+    expect(fallback.initRent).toBe(69_307_680);
+    expect(formatSol(fallback.initRent)).toBe("0.0693");
+
+    offlineShouldFail = false;
+    const recovered = await fetchLiveRentBaseline("https://offline-rent.test");
+    expect(recovered.isLive).toBe(true);
+    expect(recovered.initRent).toBe(25_641_850);
   });
 
   it("prefers injected Phantom/Backpack, falls back to Wallet Standard, enforces mainnet, and handles disconnect", async () => {
@@ -859,10 +1308,12 @@ describe("IQ profile inscription and Solana wallet layer", () => {
       const files = fs.readdirSync(assetsDir);
       const indexChunks = files.filter((f) => /^index-.*\.js$/.test(f));
       const imageStudioChunks = files.filter((f) => /^ImageStudio-.*\.js$/.test(f));
+      const inscribeModalChunks = files.filter((f) => /^InscribeModal-.*\.js$/.test(f));
       expect(indexChunks.length).toBeGreaterThan(0);
       expect(imageStudioChunks.length).toBeGreaterThan(0);
+      expect(inscribeModalChunks.length).toBeGreaterThan(0);
 
-      for (const file of [...indexChunks, ...imageStudioChunks]) {
+      for (const file of [...indexChunks, ...imageStudioChunks, ...inscribeModalChunks]) {
         const content = fs.readFileSync(path.join(assetsDir, file), "utf8");
         expect(content).not.toContain("@solana/web3.js");
         expect(content).not.toContain("iq6900-codein-feed-v1");

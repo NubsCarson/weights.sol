@@ -34,7 +34,7 @@ const DEFAULT_RENT_MIN = ACCOUNT_OVERHEAD * FALLBACK_LAMPORTS_PER_BYTE;
 const DEFAULT_SESSION_RENT = (SESSION_SPACE + ACCOUNT_OVERHEAD) * FALLBACK_LAMPORTS_PER_BYTE;
 const DEFAULT_INIT_RENT = INIT_RENT_BYTES * FALLBACK_LAMPORTS_PER_BYTE;
 const FUNDING_MARGIN = 10_000_000;
-const RENT_CACHE_TTL_MS = 5 * 60 * 1000;
+const RENT_RPC_TIMEOUT_MS = 6_000;
 const RPC_RETRY_WAITS_MS = [500, 1500, 3000] as const;
 const PLACEHOLDER_OWNER = "1".repeat(44);
 
@@ -96,9 +96,17 @@ type SolanaDeps = {
   readonly iqSdk: typeof import("@iqlabs-official/solana-sdk");
 };
 
+type RentBaseline = {
+  readonly rentMin: number;
+  readonly sessionRent: number;
+  readonly initRent: number;
+  readonly isLive: boolean;
+};
+
 let solanaDepsPromise: Promise<SolanaDeps> | null = null;
 const burnerCache = new Map<string, Keypair>();
-const rentCache = new Map<string, { rentMin: number; sessionRent: number; initRent: number; at: number }>();
+const rentCache = new Map<string, RentBaseline>();
+const rentInflight = new Map<string, Promise<RentBaseline>>();
 
 async function loadSolanaDeps(): Promise<SolanaDeps> {
   if (!solanaDepsPromise) {
@@ -380,33 +388,82 @@ async function createConnection(rpcUrl?: string): Promise<{
   return { connection, resolvedRpc, deps };
 }
 
-async function syncRentBaseline(
-  connection: Connection,
-  rpcKey: string,
-): Promise<{ readonly rentMin: number; readonly sessionRent: number; readonly initRent: number }> {
-  const cached = rentCache.get(rpcKey);
-  if (cached && Date.now() - cached.at < RENT_CACHE_TTL_MS) {
-    return cached;
+async function fetchRentExemptionRpc(
+  rpcUrl: string,
+  space: number,
+  signal: AbortSignal,
+): Promise<number> {
+  const response = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "getMinimumBalanceForRentExemption",
+      params: [space],
+    }),
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`RPC HTTP ${response.status}`);
   }
-  try {
-    const [rentMin, sessionRent] = await Promise.all([
-      connection.getMinimumBalanceForRentExemption(0),
-      connection.getMinimumBalanceForRentExemption(SESSION_SPACE),
-    ]);
-    if (Number.isFinite(rentMin) && rentMin > 0 && Number.isFinite(sessionRent) && sessionRent > 0) {
-      const initRent = Math.ceil((rentMin * INIT_RENT_BYTES) / ACCOUNT_OVERHEAD);
-      const entry = { rentMin, sessionRent, initRent, at: Date.now() };
-      rentCache.set(rpcKey, entry);
-      return entry;
-    }
-  } catch {
-    // Keep fallback rent baseline if RPC lookup fails.
-  }
-  return {
-    rentMin: DEFAULT_RENT_MIN,
-    sessionRent: DEFAULT_SESSION_RENT,
-    initRent: DEFAULT_INIT_RENT,
+  const payload = (await response.json()) as {
+    readonly result?: unknown;
+    readonly error?: unknown;
   };
+  if (
+    payload.error ||
+    typeof payload.result !== "number" ||
+    !Number.isFinite(payload.result) ||
+    payload.result <= 0
+  ) {
+    throw new Error("Invalid rent exemption RPC response.");
+  }
+  return payload.result;
+}
+
+export async function fetchLiveRentBaseline(rpcUrl?: string): Promise<RentBaseline> {
+  const resolvedRpc = sanitizeHttpUrl(rpcUrl, DEFAULT_SOLANA_RPC);
+  const cached = rentCache.get(resolvedRpc);
+  if (cached) return cached;
+
+  const inflight = rentInflight.get(resolvedRpc);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), RENT_RPC_TIMEOUT_MS);
+    try {
+      const [rentMin, sessionRent, codeRent, inventoryRent, userStateRent] = await Promise.all([
+        fetchRentExemptionRpc(resolvedRpc, 0, controller.signal),
+        fetchRentExemptionRpc(resolvedRpc, SESSION_SPACE, controller.signal),
+        fetchRentExemptionRpc(resolvedRpc, CODE_ACCOUNT_SPACE, controller.signal),
+        fetchRentExemptionRpc(resolvedRpc, USER_INVENTORY_SPACE, controller.signal),
+        fetchRentExemptionRpc(resolvedRpc, USER_STATE_SPACE, controller.signal),
+      ]);
+      const entry = {
+        rentMin,
+        sessionRent,
+        initRent: codeRent + inventoryRent + userStateRent,
+        isLive: true,
+      };
+      rentCache.set(resolvedRpc, entry);
+      return entry;
+    } catch {
+      return {
+        rentMin: DEFAULT_RENT_MIN,
+        sessionRent: DEFAULT_SESSION_RENT,
+        initRent: DEFAULT_INIT_RENT,
+        isLive: false,
+      };
+    } finally {
+      clearTimeout(timeoutId);
+      rentInflight.delete(resolvedRpc);
+    }
+  })();
+
+  rentInflight.set(resolvedRpc, task);
+  return task;
 }
 
 async function getLiveAccountRent(
@@ -656,8 +713,8 @@ export async function quoteInscription({
   readonly owner?: string | null;
   readonly rpcUrl?: string;
 }): Promise<InscriptionQuote> {
-  const { connection, resolvedRpc, deps } = await createConnection(rpcUrl);
-  const baseline = await syncRentBaseline(connection, resolvedRpc);
+  const resolvedRpc = sanitizeHttpUrl(rpcUrl, DEFAULT_SOLANA_RPC);
+  const baseline = await fetchLiveRentBaseline(resolvedRpc);
   const cachedBurner = owner ? burnerCache.get(owner) : undefined;
 
   if (!cachedBurner) {
@@ -675,6 +732,7 @@ export async function quoteInscription({
     };
   }
 
+  const { connection, deps } = await createConnection(resolvedRpc);
   const [accountRent, burnerBalanceLamports] = await Promise.all([
     getLiveAccountRent(connection, cachedBurner.publicKey, deps),
     connection.getBalance(cachedBurner.publicKey),
@@ -734,7 +792,7 @@ export async function inscribeImageToProfile({
 
   const { row, json: rowJson, byteLength } = buildFeedImageRow(encoded.dataUrl, owner);
   const [baseline, accountRent] = await Promise.all([
-    syncRentBaseline(connection, resolvedRpc),
+    fetchLiveRentBaseline(resolvedRpc),
     getLiveAccountRent(connection, burner.publicKey, deps),
   ]);
   const cost = estimateInscriptionCost(byteLength, {

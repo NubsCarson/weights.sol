@@ -23,9 +23,20 @@ const ORT_MJS_REL_PATH = "./wasm/ort/ort-wasm-simd-threaded.asyncify.mjs";
 const ORT_WASM_REL_PATH = "./wasm/ort/ort-wasm-simd-threaded.asyncify.wasm";
 const CACHE_NAMESPACE = "weights-sol-sdxs-v1";
 const SYNTHETIC_CACHE_ORIGIN = "https://weights.sol.local-cache/";
+const MOBILE_UA_RE = /Android|iPhone|iPad|iPod|Mobile|webOS|IEMobile|Opera Mini/i;
 
 type OrtWebgpuModule = typeof import("onnxruntime-web/webgpu");
 type OrtSession = import("onnxruntime-web/webgpu").InferenceSession;
+type OrtTensor = import("onnxruntime-web/webgpu").Tensor;
+
+interface SdxsLoadOptions {
+  readonly primaryGateway: string;
+  readonly fallbackGateway: string;
+  readonly preferLocal: boolean;
+  readonly strictSha256: boolean;
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (event: ImageLoadProgress) => void;
+}
 
 export interface ImageLoadProgress {
   readonly phase: "checking" | "downloading" | "verifying" | "initializing" | "ready";
@@ -183,6 +194,42 @@ export function nchwFloatToRgba(
   return rgba;
 }
 
+export function shouldUseLowMemoryStaging(env?: {
+  readonly userAgent?: string;
+  readonly deviceMemory?: number;
+  readonly coarsePointer?: boolean;
+}): boolean {
+  const userAgent =
+    env && "userAgent" in env
+      ? (env.userAgent ?? "")
+      : typeof navigator !== "undefined"
+        ? navigator.userAgent
+        : "";
+  const deviceMemory =
+    env && "deviceMemory" in env
+      ? env.deviceMemory
+      : typeof navigator !== "undefined"
+        ? (navigator as Navigator & { readonly deviceMemory?: number }).deviceMemory
+        : undefined;
+  const coarsePointer =
+    env && "coarsePointer" in env
+      ? Boolean(env.coarsePointer)
+      : typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(pointer: coarse)").matches
+        : false;
+
+  if (coarsePointer) return true;
+  if (
+    typeof deviceMemory === "number" &&
+    Number.isFinite(deviceMemory) &&
+    deviceMemory > 0 &&
+    deviceMemory <= 4
+  ) {
+    return true;
+  }
+  return MOBILE_UA_RE.test(userAgent);
+}
+
 export async function probeImageBackendCapability(): Promise<ImageBackendCapability> {
   const crossOriginIsolated =
     typeof globalThis !== "undefined" && Boolean(globalThis.crossOriginIsolated);
@@ -327,37 +374,49 @@ async function writeCachedAssetBytes(cacheName: string, bytes: Uint8Array<ArrayB
   }
 }
 
-export async function checkSdxsCacheStatus(): Promise<boolean> {
+async function hasCachedAssetBytes(cacheName: string, expectedBytes: number): Promise<boolean> {
   const opfsDir = await openOpfsCacheDir();
   if (opfsDir) {
     try {
-      for (const asset of SDXS_IMAGE_MODEL.assets) {
-        const handle = await opfsDir.getFileHandle(getCacheFileName(asset));
-        const file = await handle.getFile();
-        if (asset.bytes > 0 && file.size !== asset.bytes) return false;
-      }
-      return true;
+      const fileHandle = await opfsDir.getFileHandle(cacheName);
+      const file = await fileHandle.getFile();
+      const sizeValid = expectedBytes > 0 ? file.size === expectedBytes : file.size > 0;
+      if (sizeValid) return true;
+      await opfsDir.removeEntry(cacheName).catch(() => {});
     } catch {
-      // Fall through to check Cache API
+      // Cache miss or unavailable handle
     }
   }
 
   if (typeof caches !== "undefined") {
     try {
       const cache = await caches.open(CACHE_NAMESPACE);
-      for (const asset of SDXS_IMAGE_MODEL.assets) {
-        const match = await cache.match(
-          `${SYNTHETIC_CACHE_ORIGIN}${encodeURIComponent(getCacheFileName(asset))}`,
-        );
-        if (!match) return false;
+      const url = `${SYNTHETIC_CACHE_ORIGIN}${encodeURIComponent(cacheName)}`;
+      const match = await cache.match(url);
+      if (match) {
+        const lenHeader = Number(match.headers?.get("Content-Length") || 0);
+        if (expectedBytes <= 0 || lenHeader === expectedBytes) {
+          return true;
+        }
+        const bytes = new Uint8Array(await match.arrayBuffer());
+        if (bytes.byteLength === expectedBytes) return true;
+        await cache.delete(url).catch(() => {});
       }
-      return true;
     } catch {
-      return false;
+      // Cache API unavailable
     }
   }
 
   return false;
+}
+
+export async function checkSdxsCacheStatus(): Promise<boolean> {
+  for (const asset of SDXS_IMAGE_MODEL.assets) {
+    if (!(await hasCachedAssetBytes(getCacheFileName(asset), asset.bytes))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 async function fetchStreamedBytes(
@@ -371,7 +430,8 @@ async function fetchStreamedBytes(
     throw new Error(`HTTP ${response.status} downloading ${url}`);
   }
 
-  const contentLength = Number(response.headers.get("content-length") || expectedBytes || 0);
+  const headerLength = Number(response.headers.get("content-length") || 0);
+  const contentLength = headerLength || expectedBytes || 0;
   if (!response.body) {
     const buffer = await response.arrayBuffer();
     const bytes = new Uint8Array(buffer);
@@ -379,6 +439,14 @@ async function fetchStreamedBytes(
     return bytes;
   }
 
+  // Preallocate a single buffer when uncompressed Content-Length is known to avoid a 2x peak RAM spike on 317 MB weights.
+  const canPreallocate =
+    Number.isSafeInteger(headerLength) &&
+    headerLength > 0 &&
+    !response.headers.get("content-encoding");
+  let directBuf: Uint8Array<ArrayBuffer> | null = canPreallocate
+    ? new Uint8Array(new ArrayBuffer(headerLength))
+    : null;
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let loaded = 0;
@@ -389,7 +457,17 @@ async function fetchStreamedBytes(
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
-        chunks.push(value);
+        if (directBuf) {
+          if (loaded + value.byteLength <= directBuf.byteLength) {
+            directBuf.set(value, loaded);
+          } else {
+            if (loaded > 0) chunks.push(directBuf.slice(0, loaded));
+            chunks.push(value);
+            directBuf = null;
+          }
+        } else {
+          chunks.push(value);
+        }
         loaded += value.byteLength;
         const now = performance.now();
         if (now - lastEmitAt >= 60 || (contentLength > 0 && loaded >= contentLength)) {
@@ -404,6 +482,9 @@ async function fetchStreamedBytes(
   }
 
   onChunk(loaded);
+  if (directBuf) {
+    return loaded === directBuf.byteLength ? directBuf : directBuf.slice(0, loaded);
+  }
   const merged = new Uint8Array(new ArrayBuffer(loaded));
   let offset = 0;
   for (const chunk of chunks) {
@@ -454,9 +535,18 @@ export class SdxsImageEngine {
   private unet: OrtSession | null = null;
   private vaeDecoder: OrtSession | null = null;
   private activeBackend: ImageBackend | null = null;
+  private lowMemoryMode = false;
+  private stagedReady = false;
+  private readonly verifiedCacheKeys = new Set<string>();
 
   public isLoaded(): boolean {
-    return Boolean(this.tokenizer && this.textEncoder && this.unet && this.vaeDecoder);
+    if (!this.tokenizer || !this.vaeDecoder || !this.activeBackend) {
+      return false;
+    }
+    if (this.lowMemoryMode) {
+      return this.stagedReady;
+    }
+    return Boolean(this.textEncoder && this.unet);
   }
 
   public async unload(): Promise<void> {
@@ -465,11 +555,22 @@ export class SdxsImageEngine {
     this.unet = null;
     this.vaeDecoder = null;
     this.activeBackend = null;
+    this.stagedReady = false;
     for (const session of sessions) {
       if (session) {
         await session.release().catch(() => {});
       }
     }
+  }
+
+  private createSessionOptions(
+    backend: ImageBackend,
+  ): import("onnxruntime-web/webgpu").InferenceSession.SessionOptions {
+    return {
+      executionProviders: [backend],
+      graphOptimizationLevel: this.lowMemoryMode ? "basic" : "all",
+      logSeverityLevel: 3,
+    };
   }
 
   private async ensureOrt(options: {
@@ -562,7 +663,7 @@ export class SdxsImageEngine {
     const cached = await readCachedAssetBytes(cacheKey, asset.bytes);
 
     if (cached) {
-      if (options.strictSha256 && asset.sha256) {
+      if (options.strictSha256 && asset.sha256 && !this.verifiedCacheKeys.has(cacheKey)) {
         options.onProgress?.({
           phase: "verifying",
           loaded: options.completedBytes + cached.byteLength,
@@ -572,6 +673,7 @@ export class SdxsImageEngine {
         });
         const actualHash = await computeSha256Hex(cached.buffer);
         if (actualHash === asset.sha256.toLowerCase()) {
+          this.verifiedCacheKeys.add(cacheKey);
           return { bytes: cached, fromCache: true };
         }
       } else {
@@ -631,6 +733,7 @@ export class SdxsImageEngine {
               `SHA-256 mismatch for ${asset.filename}: expected ${asset.sha256.slice(0, 12)}..., got ${actualHash.slice(0, 12)}...`,
             );
           }
+          this.verifiedCacheKeys.add(cacheKey);
         }
 
         await writeCachedAssetBytes(cacheKey, bytes);
@@ -646,25 +749,39 @@ export class SdxsImageEngine {
       : new Error(`Failed to download ${asset.filename}.`);
   }
 
+  private async createStageSession(
+    ort: OrtWebgpuModule,
+    assetKey: "textEncoder" | "unet",
+    backend: ImageBackend,
+    options: SdxsLoadOptions,
+  ): Promise<OrtSession> {
+    const asset = SDXS_IMAGE_MODEL.assets.find((item) => item.key === assetKey);
+    if (!asset) {
+      throw new Error(`Missing SDXS asset definition for ${assetKey}.`);
+    }
+    const { bytes } = await this.fetchOrReadAsset({
+      asset,
+      index: 1,
+      totalAssets: 1,
+      completedBytes: 0,
+      totalBytes: asset.bytes,
+      primaryGateway: options.primaryGateway,
+      fallbackGateway: options.fallbackGateway,
+      preferLocal: options.preferLocal,
+      strictSha256: options.strictSha256,
+      signal: options.signal,
+    });
+    return ort.InferenceSession.create(bytes, this.createSessionOptions(backend));
+  }
+
   private async buildSessions(
     ort: OrtWebgpuModule,
     backend: ImageBackend,
-    options: {
-      readonly primaryGateway: string;
-      readonly fallbackGateway: string;
-      readonly preferLocal: boolean;
-      readonly strictSha256: boolean;
-      readonly signal?: AbortSignal;
-      readonly onProgress?: (event: ImageLoadProgress) => void;
-    },
+    options: SdxsLoadOptions,
   ): Promise<{ readonly allFromCache: boolean }> {
     const assets = SDXS_IMAGE_MODEL.assets;
     const totalBytes = SDXS_IMAGE_MODEL.totalBytes;
-    const sessOpts: import("onnxruntime-web/webgpu").InferenceSession.SessionOptions = {
-      executionProviders: [backend],
-      graphOptimizationLevel: "all",
-      logSeverityLevel: 3,
-    };
+    const sessOpts = this.createSessionOptions(backend);
 
     let completedBytes = 0;
     let allFromCache = true;
@@ -679,6 +796,26 @@ export class SdxsImageEngine {
 
       if ((asset.key === "vocab" || asset.key === "merges") && this.tokenizer) {
         completedBytes += asset.bytes;
+        continue;
+      }
+
+      // In mobile low-RAM mode, stage large models (textEncoder 124 MB, unet 317 MB) on disk/cache
+      // instead of holding all 3 ONNX sessions in RAM simultaneously.
+      const deferSession =
+        this.lowMemoryMode && (asset.key === "textEncoder" || asset.key === "unet");
+      if (
+        deferSession &&
+        (!options.strictSha256 || this.verifiedCacheKeys.has(getCacheFileName(asset))) &&
+        (await hasCachedAssetBytes(getCacheFileName(asset), asset.bytes))
+      ) {
+        completedBytes += asset.bytes;
+        options.onProgress?.({
+          phase: "downloading",
+          loaded: completedBytes,
+          total: totalBytes,
+          message: `Loaded ${asset.filename} from local cache (${i + 1}/${assets.length})`,
+          fromCache: true,
+        });
         continue;
       }
 
@@ -710,7 +847,7 @@ export class SdxsImageEngine {
           vocabJson = null;
           mergesText = null;
         }
-      } else {
+      } else if (!deferSession) {
         options.onProgress?.({
           phase: "initializing",
           loaded: completedBytes,
@@ -734,20 +871,21 @@ export class SdxsImageEngine {
       this.tokenizer = new ClipTokenizer(vocabJson, mergesText);
     }
 
+    if (this.lowMemoryMode) {
+      this.stagedReady = true;
+    }
+
     return { allFromCache };
   }
 
-  public async load(options: {
-    readonly primaryGateway: string;
-    readonly fallbackGateway: string;
-    readonly preferLocal: boolean;
-    readonly strictSha256: boolean;
-    readonly signal?: AbortSignal;
-    readonly onProgress?: (event: ImageLoadProgress) => void;
-  }): Promise<{ readonly backend: ImageBackend; readonly fromCache: boolean }> {
+  public async load(
+    options: SdxsLoadOptions,
+  ): Promise<{ readonly backend: ImageBackend; readonly fromCache: boolean }> {
     if (this.isLoaded() && this.activeBackend) {
       return { backend: this.activeBackend, fromCache: true };
     }
+
+    this.lowMemoryMode = shouldUseLowMemoryStaging();
 
     options.onProgress?.({
       phase: "checking",
@@ -806,16 +944,12 @@ export class SdxsImageEngine {
       : new Error("Failed to initialize SDXS-512 DreamShaper sessions.");
   }
 
-  public async generate(options: {
-    readonly prompt: string;
-    readonly seed: number;
-    readonly primaryGateway: string;
-    readonly fallbackGateway: string;
-    readonly preferLocal: boolean;
-    readonly strictSha256: boolean;
-    readonly signal?: AbortSignal;
-    readonly onProgress?: (event: ImageLoadProgress) => void;
-  }): Promise<{
+  public async generate(
+    options: SdxsLoadOptions & {
+      readonly prompt: string;
+      readonly seed: number;
+    },
+  ): Promise<{
     readonly blob: Blob;
     readonly prompt: string;
     readonly seed: number;
@@ -827,7 +961,7 @@ export class SdxsImageEngine {
     }
 
     try {
-      return await this.runInference(options.prompt, options.seed);
+      return await this.runInference(options);
     } catch (error) {
       if (options.signal?.aborted) throw error;
       // If WebGPU fails mid-inference (e.g. shader compilation or device lost), fall back cleanly to WASM.
@@ -835,59 +969,30 @@ export class SdxsImageEngine {
         await this.unload();
         await this.buildSessions(this.ort, "wasm", options);
         this.activeBackend = "wasm";
-        return await this.runInference(options.prompt, options.seed);
+        return await this.runInference(options);
       }
       throw error;
     }
   }
 
-  private async runInference(
-    prompt: string,
-    seed: number,
-  ): Promise<{
-    readonly blob: Blob;
-    readonly prompt: string;
-    readonly seed: number;
-    readonly backend: ImageBackend;
-    readonly elapsedMs: number;
-  }> {
-    if (
-      !this.ort ||
-      !this.tokenizer ||
-      !this.textEncoder ||
-      !this.unet ||
-      !this.vaeDecoder ||
-      !this.activeBackend
-    ) {
+  private async runTextAndUnetDesktop(
+    ort: OrtWebgpuModule,
+    inputIds: BigInt64Array,
+    initialNoise: Float32Array,
+    scaledSample: Float32Array,
+    runOpts: import("onnxruntime-web/webgpu").InferenceSession.RunOptions,
+  ): Promise<Float32Array> {
+    if (!this.textEncoder || !this.unet) {
       throw new Error("SDXS-512 sessions are not loaded.");
     }
-
-    const ort = this.ort;
-    const startedAt = performance.now();
-
-    const inputIds = this.tokenizer.encode(prompt);
     const clipInput = new ort.Tensor("int64", inputIds, [1, 77]);
-    let clipOut: Record<string, import("onnxruntime-web/webgpu").Tensor> | null = null;
-    let sampleTensor: import("onnxruntime-web/webgpu").Tensor | null = null;
-    let timestepTensor: import("onnxruntime-web/webgpu").Tensor | null = null;
-    let unetOut: Record<string, import("onnxruntime-web/webgpu").Tensor> | null = null;
-    let latentTensor: import("onnxruntime-web/webgpu").Tensor | null = null;
-    let vaeOut: Record<string, import("onnxruntime-web/webgpu").Tensor> | null = null;
-
-    const runOpts: import("onnxruntime-web/webgpu").InferenceSession.RunOptions = {
-      logSeverityLevel: 3,
-    };
+    let clipOut: Record<string, OrtTensor> | null = null;
+    let sampleTensor: OrtTensor | null = null;
+    let timestepTensor: OrtTensor | null = null;
+    let unetOut: Record<string, OrtTensor> | null = null;
 
     try {
       clipOut = await this.textEncoder.run({ input_ids: clipInput }, runOpts);
-      const encoderHiddenStates = clipOut.last_hidden_state;
-
-      const initialNoise = generateGaussianLatents(SDXS_LATENT_COUNT, seed, SDXS_SIGMA);
-      const scaledSample = new Float32Array(SDXS_LATENT_COUNT);
-      for (let i = 0; i < SDXS_LATENT_COUNT; i += 1) {
-        scaledSample[i] = initialNoise[i] * SDXS_INV_SQRT_SIGMA2_P1;
-      }
-
       sampleTensor = new ort.Tensor("float32", scaledSample, [
         1,
         SDXS_LATENT_CHANNELS,
@@ -895,19 +1000,143 @@ export class SdxsImageEngine {
         SDXS_LATENT_SIZE,
       ]);
       timestepTensor = new ort.Tensor("float32", new Float32Array([SDXS_TIMESTEP]), [1]);
-
       unetOut = await this.unet.run(
         {
           sample: sampleTensor,
           timestep: timestepTensor,
-          encoder_hidden_states: encoderHiddenStates,
+          encoder_hidden_states: clipOut.last_hidden_state,
         },
         runOpts,
       );
+      return computeSdxsEulerStep(initialNoise, unetOut.out_sample.data as Float32Array, SDXS_SIGMA);
+    } finally {
+      disposeTensorSafe(clipInput);
+      disposeTensorSafe(clipOut?.last_hidden_state);
+      disposeTensorSafe(sampleTensor);
+      disposeTensorSafe(timestepTensor);
+      disposeTensorSafe(unetOut?.out_sample);
+    }
+  }
 
-      const epsData = unetOut.out_sample.data as Float32Array;
-      const x0 = computeSdxsEulerStep(initialNoise, epsData, SDXS_SIGMA);
+  private async runTextAndUnetSequential(
+    ort: OrtWebgpuModule,
+    backend: ImageBackend,
+    inputIds: BigInt64Array,
+    initialNoise: Float32Array,
+    scaledSample: Float32Array,
+    runOpts: import("onnxruntime-web/webgpu").InferenceSession.RunOptions,
+    options: SdxsLoadOptions,
+  ): Promise<Float32Array> {
+    if (options.signal?.aborted) {
+      throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
 
+    // Stage 1: load CLIP text encoder (124 MB) from OPFS/Cache, copy ~236 KB embeddings, release immediately.
+    let hiddenData: Float32Array;
+    let hiddenDims: number[];
+    const textSession = await this.createStageSession(ort, "textEncoder", backend, options);
+    let clipInput: OrtTensor | null = null;
+    let clipOut: Record<string, OrtTensor> | null = null;
+    try {
+      clipInput = new ort.Tensor("int64", inputIds, [1, 77]);
+      clipOut = await textSession.run({ input_ids: clipInput }, runOpts);
+      hiddenDims = [...clipOut.last_hidden_state.dims];
+      hiddenData = new Float32Array(clipOut.last_hidden_state.data as Float32Array);
+    } finally {
+      disposeTensorSafe(clipInput);
+      disposeTensorSafe(clipOut?.last_hidden_state);
+      await textSession.release().catch(() => {});
+    }
+
+    if (options.signal?.aborted) {
+      throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
+
+    // Stage 2: load 1-step UNet (317 MB) from OPFS/Cache, copy 64 KB output, release immediately.
+    let epsData: Float32Array;
+    const unetSession = await this.createStageSession(ort, "unet", backend, options);
+    let sampleTensor: OrtTensor | null = null;
+    let timestepTensor: OrtTensor | null = null;
+    let hiddenTensor: OrtTensor | null = null;
+    let unetOut: Record<string, OrtTensor> | null = null;
+    try {
+      sampleTensor = new ort.Tensor("float32", scaledSample, [
+        1,
+        SDXS_LATENT_CHANNELS,
+        SDXS_LATENT_SIZE,
+        SDXS_LATENT_SIZE,
+      ]);
+      timestepTensor = new ort.Tensor("float32", new Float32Array([SDXS_TIMESTEP]), [1]);
+      hiddenTensor = new ort.Tensor("float32", hiddenData, hiddenDims);
+      unetOut = await unetSession.run(
+        {
+          sample: sampleTensor,
+          timestep: timestepTensor,
+          encoder_hidden_states: hiddenTensor,
+        },
+        runOpts,
+      );
+      epsData = new Float32Array(unetOut.out_sample.data as Float32Array);
+    } finally {
+      disposeTensorSafe(sampleTensor);
+      disposeTensorSafe(timestepTensor);
+      disposeTensorSafe(hiddenTensor);
+      disposeTensorSafe(unetOut?.out_sample);
+      await unetSession.release().catch(() => {});
+    }
+
+    return computeSdxsEulerStep(initialNoise, epsData, SDXS_SIGMA);
+  }
+
+  private async runInference(
+    options: SdxsLoadOptions & {
+      readonly prompt: string;
+      readonly seed: number;
+    },
+  ): Promise<{
+    readonly blob: Blob;
+    readonly prompt: string;
+    readonly seed: number;
+    readonly backend: ImageBackend;
+    readonly elapsedMs: number;
+  }> {
+    if (!this.ort || !this.tokenizer || !this.vaeDecoder || !this.activeBackend) {
+      throw new Error("SDXS-512 sessions are not loaded.");
+    }
+
+    const ort = this.ort;
+    const backend = this.activeBackend;
+    const startedAt = performance.now();
+    const inputIds = this.tokenizer.encode(options.prompt);
+    const initialNoise = generateGaussianLatents(SDXS_LATENT_COUNT, options.seed, SDXS_SIGMA);
+    const scaledSample = new Float32Array(SDXS_LATENT_COUNT);
+    for (let i = 0; i < SDXS_LATENT_COUNT; i += 1) {
+      scaledSample[i] = initialNoise[i] * SDXS_INV_SQRT_SIGMA2_P1;
+    }
+
+    const runOpts: import("onnxruntime-web/webgpu").InferenceSession.RunOptions = {
+      logSeverityLevel: 3,
+    };
+
+    const x0 = this.lowMemoryMode
+      ? await this.runTextAndUnetSequential(
+          ort,
+          backend,
+          inputIds,
+          initialNoise,
+          scaledSample,
+          runOpts,
+          options,
+        )
+      : await this.runTextAndUnetDesktop(ort, inputIds, initialNoise, scaledSample, runOpts);
+
+    if (options.signal?.aborted) {
+      throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
+
+    let latentTensor: OrtTensor | null = null;
+    let vaeOut: Record<string, OrtTensor> | null = null;
+    try {
       latentTensor = new ort.Tensor("float32", x0, [
         1,
         SDXS_LATENT_CHANNELS,
@@ -922,17 +1151,12 @@ export class SdxsImageEngine {
 
       return {
         blob,
-        prompt,
-        seed,
-        backend: this.activeBackend,
+        prompt: options.prompt,
+        seed: options.seed,
+        backend,
         elapsedMs: Math.max(1, Math.round(performance.now() - startedAt)),
       };
     } finally {
-      disposeTensorSafe(clipInput);
-      disposeTensorSafe(clipOut?.last_hidden_state);
-      disposeTensorSafe(sampleTensor);
-      disposeTensorSafe(timestepTensor);
-      disposeTensorSafe(unetOut?.out_sample);
       disposeTensorSafe(latentTensor);
       disposeTensorSafe(vaeOut?.image);
     }

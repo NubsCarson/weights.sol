@@ -120,8 +120,9 @@ export function InscribeModal({
     };
   }, []);
 
-  // Load lazy inscription helper module once on modal mount.
+  // Load lazy inscription helper module once on modal mount and warm live Solana rent immediately.
   const initialInscriptionRef = useRef(image.inscription);
+  const initialRpcRef = useRef(activeRpcUrl);
   useEffect(() => {
     let cancelled = false;
     void import("../iq-inscribe.ts")
@@ -132,6 +133,8 @@ export function InscribeModal({
         const initial = initialInscriptionRef.current;
         if (initial) {
           setLinks(mod.buildInscriptionLinks(initial.sig, initial.owner));
+        } else {
+          void mod.fetchLiveRentBaseline(initialRpcRef.current);
         }
       })
       .catch((error) => {
@@ -363,7 +366,7 @@ export function InscribeModal({
     }
   }
 
-  const displayCost = quote?.cost ?? fallbackCost;
+  const displayCost = quote?.cost ?? (!quoteLoading ? fallbackCost : null);
   const showSweepAction =
     Boolean(wallet) && !isBusy && (burnerMayHoldSol || strandedLamports > 5_000);
   const canSubmit = Boolean(wallet && encoded && !isBusy && !encodingError && !pickingWallet);
@@ -583,6 +586,10 @@ export function InscribeModal({
                       : "Returning iqlabs.dev and inscribe.codes users reuse their burner and pay 0 init rent. Unused funding cushion sweeps back automatically."}
                   </p>
                 </div>
+              ) : encoded && quoteLoading ? (
+                <div className="inscribe-cost-card" data-testid="inscribe-cost-card">
+                  <p className="inscribe-cost-note">Checking live Solana rent...</p>
+                </div>
               ) : null}
 
               <div className="inscribe-wallet-section">
@@ -707,6 +714,12 @@ export function InscribeModal({
                     value={customRpcInput}
                     onChange={(event) => setCustomRpcInput(event.target.value)}
                     onBlur={handleApplyRpc}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        handleApplyRpc();
+                      }
+                    }}
                     placeholder={DEFAULT_SOLANA_RPC}
                   />
                   <div className="inscribe-rpc-actions">
