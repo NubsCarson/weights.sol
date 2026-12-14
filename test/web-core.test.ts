@@ -21,6 +21,7 @@ import {
 import {
   DEFAULT_MAX_TOKENS_THINKING,
   DEFAULT_REASONING_BUDGET_TOKENS,
+  ORT_WASM_SIG,
   SDXS_IMAGE_MODEL,
   VERIFIED_MODELS,
   resolveDefaultThreads,
@@ -30,6 +31,7 @@ import {
   formatBytes,
   getDeviceCompatibility,
   getForeverMagnetLink,
+  isValidSignature,
   mergeCatalogWithBoard,
   parseDeepLinkModel,
   parseForeverMagnetGgufManifest,
@@ -103,15 +105,25 @@ describe("weights.sol core logic", () => {
     expect(formatBytes(1_280_835_840)).toBe("1.19 GiB");
   });
 
-  it("parses Forever Magnet v7 .gguf manifests and ignores non-gguf entries", () => {
-    const ignored = parseForeverMagnetGgufManifest(SAMPLE_SIG, {
+  it("parses Forever Magnet v7 .gguf manifests and ignores non-gguf entries including .onnx", () => {
+    const ignoredPdf = parseForeverMagnetGgufManifest(SAMPLE_SIG, {
       version: 7,
       name: "readme.pdf",
       bytes: 1234,
       sha256: "a".repeat(64),
       sourceSig: SAMPLE_SOURCE_SIG,
     });
-    expect(ignored).toBeNull();
+    expect(ignoredPdf).toBeNull();
+
+    const ignoredOnnx = parseForeverMagnetGgufManifest(SAMPLE_SIG, {
+      version: 7,
+      name: "SDXS-512-DreamShaper-INT8-UNet.onnx",
+      bytes: 316_525_533,
+      sha256: "a802eb2183e734ed338077e31ba679e69a54eb1e29bb06752fe5d11fef6df08b",
+      sourceSig: SAMPLE_SOURCE_SIG,
+      category: "models",
+    });
+    expect(ignoredOnnx).toBeNull();
 
     const parsed = parseForeverMagnetGgufManifest(SAMPLE_SIG, {
       version: 7,
@@ -129,7 +141,17 @@ describe("weights.sol core logic", () => {
     expect(parsed?.infoHash).toBe("c".repeat(40));
   });
 
-  it("extracts models and pending signatures from Forever Magnet /rows responses", () => {
+  it("extracts models and pending signatures from Forever Magnet /rows responses and excludes .onnx rows", () => {
+    const onnxBody = Buffer.from(
+      JSON.stringify({
+        version: 7,
+        name: "SDXS-512-DreamShaper-INT8-UNet.onnx",
+        bytes: 316_525_533,
+        sha256: "a802eb2183e734ed338077e31ba679e69a54eb1e29bb06752fe5d11fef6df08b",
+        sourceSig: SAMPLE_SOURCE_SIG,
+      }),
+      "utf8",
+    ).toString("base64");
     const extracted = extractBoardRows({
       rows: [
         {
@@ -143,6 +165,10 @@ describe("weights.sol core logic", () => {
           },
         },
         {
+          __txSignature: SAMPLE_SIG,
+          body: onnxBody,
+        },
+        {
           sig: SAMPLE_SOURCE_SIG,
         },
       ],
@@ -151,7 +177,7 @@ describe("weights.sol core logic", () => {
     expect(extracted?.models).toHaveLength(1);
     expect(extracted?.models[0].name).toBe("Community-Board-Q4_K_M.gguf");
     expect(extracted?.pendingSignatures).toEqual([SAMPLE_SOURCE_SIG]);
-    expect(extracted?.totalCount).toBe(2);
+    expect(extracted?.totalCount).toBe(3);
   });
 
   it("binds live on-chain sourceSig onto verified curated models when sha256 matches", () => {
@@ -533,7 +559,9 @@ describe("weights.sol core logic", () => {
   });
 
   it("resolves SDXS-512 asset URLs and verifies manifest byte totals and 1-step Euler math", () => {
+    expect(isValidSignature(ORT_WASM_SIG)).toBe(true);
     expect(SDXS_IMAGE_MODEL.assets).toHaveLength(5);
+    expect(SDXS_IMAGE_MODEL.assets.every((item) => isValidSignature(item.sourceSig))).toBe(true);
     const sumBytes = SDXS_IMAGE_MODEL.assets.reduce((acc, item) => acc + item.bytes, 0);
     expect(sumBytes).toBe(SDXS_IMAGE_MODEL.totalBytes);
     expect(SDXS_IMAGE_MODEL.totalBytes).toBe(444_195_832);
@@ -1066,7 +1094,7 @@ describe("IQ profile inscription and Solana wallet layer", () => {
       list.push(space);
       requestedSpacesByUrl.set(url, list);
 
-      const lamportsPerByte = url === "http://127.0.0.1:8899" ? 2_575 : 2_575;
+      const lamportsPerByte = url === "http://127.0.0.1:8899" ? 3_000 : 2_575;
       return new Response(
         JSON.stringify({ jsonrpc: "2.0", id: 1, result: (space + 128) * lamportsPerByte }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -1100,15 +1128,26 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     expect(quote.cost.sessionRentLamports).toBe(571_650);
     expect(quote.cost.cushionLamports).toBe(10_329_600);
 
-    // 3. Loopback Surfpool RPC URL is preserved and queried independently.
+    // 3. Loopback Surfpool RPC URL is preserved and queried independently with its own cached rate (3000 lamports/byte).
     const surfpoolQuote = await quoteInscription({
       byteLength: 20_000,
       owner: null,
       rpcUrl: "http://127.0.0.1:8899/",
     });
-    expect(surfpoolQuote.cost.initRentLamports).toBe(25_641_850);
+    expect(surfpoolQuote.cost.initRentLamports).toBe(29_874_000);
     expect(surfpoolQuote.cost.sessionRentLamports).toBe(0);
+    expect(surfpoolQuote.cost.cushionLamports).toBe(10_384_000);
     expect(requestedSpacesByUrl.has("http://127.0.0.1:8899")).toBe(true);
+
+    // Default RPC cache remains isolated from custom loopback RPC cache.
+    fetchMock.mockClear();
+    const cachedLiveQuote = await quoteInscription({
+      byteLength: 20_000,
+      owner: null,
+      rpcUrl: "https://live-rent.test",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(cachedLiveQuote.cost.initRentLamports).toBe(25_641_850);
 
     // 4. Unreachable RPC falls back cleanly to conservative 6960 lamports/byte constants without poisoning cache.
     const fallback = await fetchLiveRentBaseline("https://offline-rent.test");

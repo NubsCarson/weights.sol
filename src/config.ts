@@ -16,10 +16,11 @@ export const BOARD_PDA = "H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4";
 export const WLLAMA_WASM_SIG = "2DUNwwwJkkpeX5eGnEegwFEJ2UvUhjrpiNUkJHvFeQv47rUh54otmHoPkvbYcDXLanKMtK2dfhq2xPDG4KAfJjZz";
 export const WLLAMA_COMPAT_WASM_SIG = "3fgwiACQzAGSYoKHY8B4qXWqiGAkUHVUYLGNPdz3PybinJjb4hD331xP3fWB78nitkFX8jh3JRrFgrUVTeh8MH9k";
 
-// Optional mainnet Solana txv1 signature for onnxruntime-web@1.31.1 asyncify WASM binary.
-// When populated, prepare-pages-export omits the ~27.4 MiB .wasm binary from pages-dist/
+// Mainnet Solana txv1 signature for onnxruntime-web@1.31.1 asyncify WASM binary.
+// prepare-pages-export omits the ~27.4 MiB .wasm binary from pages-dist/
 // while keeping the tiny ~53 KiB same-origin .mjs glue file for COOP/COEP worker safety.
-export const ORT_WASM_SIG = "";
+export const ORT_WASM_SIG =
+  "531JRUxxcrDZgJGanK2WcjHGRG4VDf2UFYj8BNVrgHtUGzj1TfthUzpfDaJ2D6oSZMJoFMP14orWFCEefD5sYnPz";
 export const ORT_ASYNCIFY_WASM_BYTES = 28_747_738;
 
 export const SDXS_IMAGE_MODEL = {
@@ -38,7 +39,7 @@ export const SDXS_IMAGE_MODEL = {
       bytes: 1_059_962,
       sha256: "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349",
       localPath: "./local-models/sdxs/vocab.json",
-      sourceSig: "",
+      sourceSig: "29pN9wNnhhXDnpr6qUtzwZxHd7zKwgsewzsiwN76xxayYeTaCArtK3YS8KCRnWLxZizCEs66i6XgSr3XU858r39Q",
     },
     {
       key: "merges",
@@ -47,7 +48,7 @@ export const SDXS_IMAGE_MODEL = {
       bytes: 524_619,
       sha256: "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a",
       localPath: "./local-models/sdxs/merges.txt",
-      sourceSig: "",
+      sourceSig: "2DiBTWueqg66ZKxd5WurK8H5qVnGE9wk3Lmi4Q4a94GAiU6T5hWumkZ7gvnfrMzTWF9KfXWowubQqb4murQFDLNs",
     },
     {
       key: "vaeDecoder",
@@ -56,7 +57,7 @@ export const SDXS_IMAGE_MODEL = {
       bytes: 2_467_568,
       sha256: "75c5e431703b1d87bcc44f5610b49f6b73594b09857a2263958123afe0be7190",
       localPath: "./local-models/sdxs/vae_decoder.onnx",
-      sourceSig: "",
+      sourceSig: "oqwiSHrg7ekU6TFaqwpYxjpCEZPDKBZCoyb39raGEbtVLFJqwzFWV6tPBeBSV1BZouv92ywSrfRTcM263JZtrRa",
     },
     {
       key: "textEncoder",
@@ -65,7 +66,7 @@ export const SDXS_IMAGE_MODEL = {
       bytes: 123_618_150,
       sha256: "61a0e2ce88d383e17cbb9be044a2bf01d5c3c1200095f4824c10ca4e2f1de374",
       localPath: "./local-models/sdxs/cm_text_encoder.onnx",
-      sourceSig: "",
+      sourceSig: "MdYymus2vfhRTmSrZb8JN2v6mdcv3ckSfiJyrFG5yKfbSLwMtpWwEk5j1qBXr6DE7MEsS7pab2oKwjFiof9ZJBR",
     },
     {
       key: "unet",
@@ -74,7 +75,7 @@ export const SDXS_IMAGE_MODEL = {
       bytes: 316_525_533,
       sha256: "a802eb2183e734ed338077e31ba679e69a54eb1e29bb06752fe5d11fef6df08b",
       localPath: "./local-models/sdxs/cm_unet.onnx",
-      sourceSig: "",
+      sourceSig: "4pe6jguWm74qdAVKenES2H8LUYSMjxTEfAagdxsqGQkyQh4LDoMeQerMGX4NGvDtAnYAt2CFnqTHNVMKrxCvxGXQ",
     },
   ] as readonly SdxsAssetSpec[],
 } as const;

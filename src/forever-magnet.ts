@@ -222,6 +222,7 @@ export function extractBoardRows(payload: unknown): {
     if (!row || typeof row !== "object") continue;
     const rec = row as Record<string, unknown>;
     const rowSig =
+      (isValidSignature(rec.__txSignature) && rec.__txSignature.trim()) ||
       (isValidSignature(rec.signature) && rec.signature.trim()) ||
       (isValidSignature(rec.sig) && rec.sig.trim()) ||
       (isValidSignature(rec.txid) && rec.txid.trim()) ||
@@ -234,6 +235,7 @@ export function extractBoardRows(payload: unknown): {
       (rec.json && typeof rec.json === "object" ? rec.json : null) ??
       (rec.payload && typeof rec.payload === "object" ? rec.payload : null) ??
       (rec.value && typeof rec.value === "object" ? rec.value : null) ??
+      tryParseJsonString(rec.body) ??
       tryParseJsonString(rec.data) ??
       tryParseJsonString(rec.payload) ??
       tryParseJsonString(rec.value) ??
@@ -243,6 +245,13 @@ export function extractBoardRows(payload: unknown): {
       const parsed = parseForeverMagnetGgufManifest(rowSig, candidatePayload);
       if (parsed) {
         models.push(parsed);
+        continue;
+      }
+      if (
+        typeof candidatePayload === "object" &&
+        typeof (candidatePayload as { readonly name?: unknown }).name === "string"
+      ) {
+        // Strictly exclude decoded non-.gguf manifests (e.g. .onnx, .mp4, .iso) without re-fetching.
         continue;
       }
     }
@@ -430,7 +439,10 @@ export function mergeCatalogWithBoard(
   const byHash = new Map<string, ModelEntry>();
   for (const item of boardModels) {
     if (item.sha256) {
-      byHash.set(item.sha256.toLowerCase(), item);
+      const key = item.sha256.toLowerCase();
+      if (!byHash.has(key)) {
+        byHash.set(key, item);
+      }
     }
   }
 
