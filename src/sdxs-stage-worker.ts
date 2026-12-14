@@ -115,6 +115,7 @@ type OrtModuleLike = typeof import("onnxruntime-web/webgpu");
 
 const DEFAULT_RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
 const SPLIT_FORMAT_VERSION = 1;
+export const STAGE_POST_CREATE_YIELD_MS = 600;
 const utf8Encoder = new TextEncoder();
 
 const workerSelf = globalThis as unknown as WorkerScopeLike;
@@ -670,8 +671,11 @@ async function handleRunStage(req: RunStageRequest): Promise<void> {
       };
     }
 
-    const modelFile = await (await dir.getFileHandle(req.modelOpfsName)).getFile();
-    let modelBytes: Uint8Array<ArrayBuffer> | null = new Uint8Array(await modelFile.arrayBuffer());
+    let modelBytes: Uint8Array<ArrayBuffer> | null = null;
+    {
+      const modelFile = await (await dir.getFileHandle(req.modelOpfsName)).getFile();
+      modelBytes = new Uint8Array(await modelFile.arrayBuffer());
+    }
 
     if (req.extDataPath && req.extDataOpfsName) {
       const dataFile = await (await dir.getFileHandle(req.extDataOpfsName)).getFile();
@@ -683,6 +687,14 @@ async function handleRunStage(req: RunStageRequest): Promise<void> {
     sessionOptions.externalData = undefined;
     // Drop wasmBinary reference once WASM module is instantiated.
     ort.env.wasm.wasmBinary = undefined;
+
+    if (req.stage === "clip" || req.stage === "unet") {
+      // Yield briefly after session creation so WebKit's allocator scavenger reclaims
+      // protobuf/graph initialization temporaries before run() allocates execution buffers.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, STAGE_POST_CREATE_YIELD_MS);
+      });
+    }
 
     const ortFeeds: Record<string, import("onnxruntime-web/webgpu").Tensor> = {};
     let outMap: Record<string, import("onnxruntime-web/webgpu").Tensor> | null = null;

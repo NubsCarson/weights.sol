@@ -71,6 +71,7 @@ const SYNTHETIC_CACHE_ORIGIN = "https://weights.sol.local-cache/";
 const MOBILE_UA_RE = /Android|iPhone|iPad|iPod|Mobile|webOS|IEMobile|Opera Mini/i;
 const SPLIT_FORMAT_VERSION = 1;
 const WORKER_RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
+export const WORKER_TEARDOWN_YIELD_MS = 600;
 
 type OrtWebgpuModule = typeof import("onnxruntime-web/webgpu");
 type OrtSession = import("onnxruntime-web/webgpu").InferenceSession;
@@ -701,6 +702,30 @@ function createStageWorker(): Worker {
   return new Worker(new URL("./sdxs-stage-worker.ts", import.meta.url), { type: "module" });
 }
 
+function waitForWorkerTeardown(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      resolve();
+    }, ms);
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
 function runEphemeralStageAssetWorker(
   req: StageAssetRequest,
   options: {
@@ -714,17 +739,20 @@ function runEphemeralStageAssetWorker(
       return;
     }
 
-    const worker = createStageWorker();
+    let worker: Worker | null = createStageWorker();
     let settled = false;
 
     const cleanup = () => {
       if (options.signal) {
         options.signal.removeEventListener("abort", onAbort);
       }
-      worker.onmessage = null;
-      worker.onerror = null;
-      worker.onmessageerror = null;
-      worker.terminate();
+      if (worker) {
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.onmessageerror = null;
+        worker.terminate();
+        worker = null;
+      }
     };
 
     const onAbort = () => {
@@ -774,71 +802,90 @@ function runEphemeralStageAssetWorker(
   });
 }
 
-function runEphemeralInferenceWorker(
+async function runEphemeralInferenceWorker(
   req: RunStageRequest,
   transferables: Transferable[],
   signal?: AbortSignal,
+  teardownYieldMs = req.stage === "vae" ? 0 : WORKER_TEARDOWN_YIELD_MS,
 ): Promise<{ readonly dims: readonly number[]; readonly data: Float32Array }> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-      return;
-    }
-
-    const worker = createStageWorker();
-    let settled = false;
-
-    const cleanup = () => {
-      if (signal) {
-        signal.removeEventListener("abort", onAbort);
-      }
-      worker.onmessage = null;
-      worker.onerror = null;
-      worker.onmessageerror = null;
-      worker.terminate();
-    };
-
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
-    };
-
-    if (signal) {
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-
-    worker.onmessage = (event: MessageEvent<SdxsWorkerMessage>) => {
-      const msg = event.data;
-      if (msg.type === "run-stage-done") {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        if (msg.ok) {
-          resolve({ dims: msg.dims, data: new Float32Array(msg.buffer) });
-        } else {
-          reject(new Error(msg.error));
+  let result: { readonly dims: readonly number[]; readonly data: Float32Array };
+  try {
+    result = await new Promise<{ readonly dims: readonly number[]; readonly data: Float32Array }>(
+      (resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          return;
         }
-      }
-    };
 
-    worker.onerror = (event: ErrorEvent) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error(event.message || `SDXS ${req.stage} worker failed.`));
-    };
+        let worker: Worker | null = createStageWorker();
+        let settled = false;
 
-    worker.onmessageerror = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error(`SDXS ${req.stage} worker message serialization failed.`));
-    };
+        const cleanup = () => {
+          if (signal) {
+            signal.removeEventListener("abort", onAbort);
+          }
+          if (worker) {
+            worker.onmessage = null;
+            worker.onerror = null;
+            worker.onmessageerror = null;
+            worker.terminate();
+            worker = null;
+          }
+        };
 
-    worker.postMessage(req, transferables);
-  });
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+        };
+
+        if (signal) {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+
+        worker.onmessage = (event: MessageEvent<SdxsWorkerMessage>) => {
+          const msg = event.data;
+          if (msg.type === "run-stage-done") {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (msg.ok) {
+              resolve({ dims: msg.dims, data: new Float32Array(msg.buffer) });
+            } else {
+              reject(new Error(msg.error));
+            }
+          }
+        };
+
+        worker.onerror = (event: ErrorEvent) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error(event.message || `SDXS ${req.stage} worker failed.`));
+        };
+
+        worker.onmessageerror = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error(`SDXS ${req.stage} worker message serialization failed.`));
+        };
+
+        worker.postMessage(req, transferables);
+      },
+    );
+  } catch (error) {
+    if (!signal?.aborted) {
+      await waitForWorkerTeardown(teardownYieldMs, signal).catch(() => {});
+    }
+    throw error;
+  }
+
+  // Yield briefly after worker.terminate() so WebKit finishes asynchronously unmapping the
+  // terminated stage's WASM/JS heap before the next ephemeral stage worker allocates.
+  await waitForWorkerTeardown(teardownYieldMs, signal);
+  return result;
 }
 
 export class SdxsImageEngine {

@@ -87,6 +87,7 @@ import {
 import {
   SDXS_SIGMA,
   SdxsImageEngine,
+  WORKER_TEARDOWN_YIELD_MS,
   computeSdxsEulerStep,
   generateGaussianLatents,
   nchwFloatToRgba,
@@ -1503,6 +1504,186 @@ describe("weights.sol core logic", () => {
       await engine.unload();
       expect(engine.isLoaded()).toBe(false);
     } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 15_000);
+
+  it("yields after CLIP and UNet worker termination before spawning the next stage and honors abort during yield", async () => {
+    const vocabPayload = new TextEncoder().encode(
+      JSON.stringify({ "<|startoftext|>": 49406, "<|endoftext|>": 49407, "cat</w>": 1 }),
+    );
+    const mergesPayload = new TextEncoder().encode("#version: 0.2\n");
+    const opfsFiles = new Map<string, Uint8Array>();
+
+    const opfsDir = {
+      getFileHandle: async (name: string) => {
+        const data = opfsFiles.get(name);
+        if (!data) throw new Error(`ENOENT ${name}`);
+        return {
+          getFile: async () => ({
+            size: data.byteLength,
+            text: async () => new TextDecoder("utf-8").decode(data),
+            arrayBuffer: async () => data.slice().buffer,
+          }),
+        };
+      },
+    };
+
+    const events: string[] = [];
+
+    class TimedFakeStageWorker {
+      public onmessage: ((event: MessageEvent) => void) | null = null;
+      public onerror: ((event: ErrorEvent) => void) | null = null;
+      public onmessageerror: (() => void) | null = null;
+      private terminated = false;
+
+      public constructor() {
+        events.push("spawn");
+      }
+
+      public postMessage(req: Record<string, unknown>): void {
+        queueMicrotask(() => {
+          if (this.terminated) return;
+          if (req.type === "stage-asset") {
+            const target = String(req.targetFilename);
+            if (target.endsWith("vocab.json")) opfsFiles.set(target, vocabPayload);
+            else if (target.endsWith("merges.txt")) opfsFiles.set(target, mergesPayload);
+            else opfsFiles.set(target, new Uint8Array([1, 2, 3, 4]));
+            this.onmessage?.({
+              data: {
+                type: "stage-asset-done",
+                ok: true,
+                fromCache: false,
+                bytes: Number(req.expectedBytes) || 4,
+              },
+            } as MessageEvent);
+            return;
+          }
+          if (req.type === "run-stage") {
+            const stage = String(req.stage);
+            events.push(`run:${stage}`);
+            if (stage === "clip") {
+              const out = new Float32Array(77 * 4).fill(0.2);
+              this.onmessage?.({
+                data: { type: "run-stage-done", ok: true, stage, dims: [1, 77, 4], buffer: out.buffer },
+              } as MessageEvent);
+            } else if (stage === "unet") {
+              const out = new Float32Array(4 * 64 * 64).fill(0.1);
+              this.onmessage?.({
+                data: { type: "run-stage-done", ok: true, stage, dims: [1, 4, 64, 64], buffer: out.buffer },
+              } as MessageEvent);
+            } else {
+              const out = new Float32Array(3 * 512 * 512).fill(0.0);
+              this.onmessage?.({
+                data: { type: "run-stage-done", ok: true, stage, dims: [1, 3, 512, 512], buffer: out.buffer },
+              } as MessageEvent);
+            }
+          }
+        });
+      }
+
+      public terminate(): void {
+        if (!this.terminated) {
+          this.terminated = true;
+          events.push("terminate");
+        }
+      }
+    }
+
+    vi.useFakeTimers();
+    vi.stubGlobal("Worker", TimedFakeStageWorker);
+    vi.stubGlobal("window", {
+      location: { hostname: "127.0.0.1" },
+      matchMedia: () => ({ matches: true }),
+    });
+    vi.stubGlobal("navigator", {
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+      hardwareConcurrency: 6,
+      maxTouchPoints: 5,
+      storage: {
+        getDirectory: async () => ({
+          getDirectoryHandle: async () => opfsDir,
+        }),
+      },
+      gpu: {
+        requestAdapter: async () => ({ features: new Set(["shader-f16"]) }),
+      },
+    });
+    vi.stubGlobal("ImageData", class FakeImageData {
+      public readonly data: Uint8ClampedArray;
+      public readonly width: number;
+      public readonly height: number;
+      public constructor(data: Uint8ClampedArray, width: number, height: number) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+    });
+    vi.stubGlobal("document", {
+      baseURI: "http://127.0.0.1:4173/",
+      createElement: () => ({
+        width: 512,
+        height: 512,
+        getContext: () => ({ putImageData: () => {} }),
+        toBlob: (cb: (b: Blob) => void) =>
+          cb(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: "image/png" })),
+      }),
+    });
+
+    try {
+      expect(WORKER_TEARDOWN_YIELD_MS).toBeGreaterThanOrEqual(250);
+      const engine = new SdxsImageEngine();
+      const opts = {
+        primaryGateway: "https://gateway.solanainternet.com",
+        fallbackGateway: "https://gateway.iqlabs.dev",
+        preferLocal: true,
+        strictSha256: true,
+      };
+      await engine.load(opts);
+      events.length = 0;
+
+      // 1. Verify UNet does NOT spawn until WORKER_TEARDOWN_YIELD_MS elapses after CLIP terminates.
+      const genPromise = engine.generate({ ...opts, prompt: "cat", seed: 42 });
+      await vi.advanceTimersByTimeAsync(WORKER_TEARDOWN_YIELD_MS - 1);
+      expect(events).toEqual(["spawn", "run:clip", "terminate"]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(WORKER_TEARDOWN_YIELD_MS - 1);
+      expect(events).toEqual(["spawn", "run:clip", "terminate", "spawn", "run:unet", "terminate"]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const gen = await genPromise;
+      expect(gen.backend).toBe("webgpu");
+      expect(events).toEqual([
+        "spawn",
+        "run:clip",
+        "terminate",
+        "spawn",
+        "run:unet",
+        "terminate",
+        "spawn",
+        "run:vae",
+        "terminate",
+      ]);
+
+      // 2. Verify AbortSignal cancels immediately during the CLIP teardown yield without spawning UNet.
+      events.length = 0;
+      const controller = new AbortController();
+      const abortedPromise = engine.generate({
+        ...opts,
+        prompt: "cat",
+        seed: 43,
+        signal: controller.signal,
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(events).toEqual(["spawn", "run:clip", "terminate"]);
+      controller.abort(new DOMException("Cancelled", "AbortError"));
+      await expect(abortedPromise).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(WORKER_TEARDOWN_YIELD_MS * 2);
+      expect(events).toEqual(["spawn", "run:clip", "terminate"]);
+    } finally {
+      vi.useRealTimers();
       vi.unstubAllGlobals();
     }
   });
