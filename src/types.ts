@@ -12,17 +12,6 @@ export interface SdxsAssetSpec {
   readonly sourceSig?: string;
 }
 
-export interface GeneratedImageItem {
-  readonly id: string;
-  readonly prompt: string;
-  readonly seed: number;
-  readonly backend: ImageBackend;
-  readonly elapsedMs: number;
-  readonly createdAt: number;
-  readonly blob: Blob;
-  readonly objectUrl: string;
-}
-
 export interface ModelEntry {
   readonly id: string;
   readonly name: string;

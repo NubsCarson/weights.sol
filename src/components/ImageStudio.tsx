@@ -9,7 +9,7 @@ import {
   type ImageBackendCapability,
   type ImageLoadProgress,
 } from "../sdxs-engine.ts";
-import type { GeneratedImageItem, ImageBackend } from "../types.ts";
+import type { ImageBackend } from "../types.ts";
 import {
   CheckIcon,
   CloseIcon,
@@ -22,6 +22,16 @@ import {
 } from "./Icons.tsx";
 
 const MAX_SESSION_IMAGES = 24;
+
+interface SessionImageItem {
+  readonly id: string;
+  readonly prompt: string;
+  readonly seed: number;
+  readonly backend: ImageBackend;
+  readonly elapsedMs: number;
+  readonly blob: Blob;
+  readonly objectUrl: string;
+}
 
 const IMAGE_STARTER_PROMPTS = [
   {
@@ -84,6 +94,7 @@ export function ImageStudio({
 }) {
   const engineRef = useRef<SdxsImageEngine | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const viewportRef = useRef<HTMLElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const timerRef = useRef<number | null>(null);
 
@@ -98,7 +109,7 @@ export function ImageStudio({
   const [liveElapsedMs, setLiveElapsedMs] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const [gallery, setGallery] = useState<GeneratedImageItem[]>([]);
+  const [gallery, setGallery] = useState<SessionImageItem[]>([]);
   const galleryRef = useRef(gallery);
   galleryRef.current = gallery;
   const [activeImageId, setActiveImageId] = useState<string | null>(null);
@@ -251,13 +262,12 @@ export function ImageStudio({
       setActiveBackend(result.backend);
       setLiveElapsedMs(result.elapsedMs);
       const objectUrl = URL.createObjectURL(result.blob);
-      const item: GeneratedImageItem = {
+      const item: SessionImageItem = {
         id: `img-${Date.now()}-${seed}`,
         prompt: result.prompt,
         seed: result.seed,
         backend: result.backend,
         elapsedMs: result.elapsedMs,
-        createdAt: Date.now(),
         blob: result.blob,
         objectUrl,
       };
@@ -269,6 +279,9 @@ export function ImageStudio({
         URL.revokeObjectURL(old.objectUrl);
       }
       setActiveImageId(item.id);
+      if (viewportRef.current) {
+        viewportRef.current.scrollTop = 0;
+      }
     } catch (error) {
       stopElapsedTimer();
       if (controller.signal.aborted) return;
@@ -415,7 +428,7 @@ export function ImageStudio({
         </div>
       ) : null}
 
-      <main className="chat-viewport image-viewport scroller">
+      <main ref={viewportRef} className="chat-viewport image-viewport scroller">
         {isEmptyStudio ? (
           <section className="empty-state" aria-label="Image Studio">
             <div className="hero-mark" aria-hidden="true">
@@ -549,13 +562,16 @@ export function ImageStudio({
                           onClick={() => {
                             setActiveImageId(item.id);
                             setPromptInput(item.prompt);
+                            if (viewportRef.current) {
+                              viewportRef.current.scrollTop = 0;
+                            }
                           }}
                         >
                           <img
                             src={item.objectUrl}
                             alt={item.prompt}
-                            width={72}
-                            height={72}
+                            width={56}
+                            height={56}
                             className="image-thumb-img"
                           />
                         </button>

@@ -1891,16 +1891,16 @@ textarea:focus-visible {
   width: 100%;
   max-width: 540px;
   margin: 0 auto;
-  padding: 12px 0 24px;
+  padding: 8px 0 12px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
 }
 
 .image-frame {
   position: relative;
-  width: min(512px, 100%);
+  width: min(512px, 100%, max(260px, calc(100dvh - 415px)));
   aspect-ratio: 1 / 1;
   border-radius: 16px;
   border: 1px solid var(--border-subtle);
@@ -1950,7 +1950,7 @@ textarea:focus-visible {
   width: min(512px, 100%);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 
 .image-prompt-caption {
@@ -2062,8 +2062,8 @@ textarea:focus-visible {
   width: min(512px, 100%);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
+  gap: 6px;
+  padding-top: 6px;
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -2107,9 +2107,9 @@ textarea:focus-visible {
 
 .image-thumb-wrap {
   position: relative;
-  flex: 0 0 68px;
-  width: 68px;
-  height: 68px;
+  flex: 0 0 56px;
+  width: 56px;
+  height: 56px;
   border-radius: 10px;
   border: 2px solid transparent;
   overflow: hidden;
@@ -3112,6 +3112,10 @@ textarea:focus-visible {
 
   .msg-assistant-body {
     width: 100%;
+  }
+
+  .image-frame {
+    width: min(512px, 100%, max(220px, calc(100dvh - 385px)));
   }
 
   .image-action-btn {

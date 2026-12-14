@@ -301,18 +301,6 @@ export function App() {
     setLoadProgress(null);
   }, []);
 
-  const handleImageStatusChange = useCallback(
-    (status: {
-      readonly loaded: boolean;
-      readonly loading: boolean;
-      readonly generating: boolean;
-      readonly backend: ImageBackend | null;
-    }) => {
-      setImageStatus(status);
-    },
-    [],
-  );
-
   function handleSelectMode(next: AppMode) {
     setAppMode(next);
     if (next === "image") {
@@ -1510,7 +1498,7 @@ export function App() {
               strictSha256={settings.strictSha256}
               onBeforeLoadEngine={handleBeforeLoadImageEngine}
               registerUnload={registerImageUnload}
-              onStatusChange={handleImageStatusChange}
+              onStatusChange={setImageStatus}
             />
           </Suspense>
         ) : null}

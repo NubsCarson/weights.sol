@@ -663,6 +663,7 @@ export class SdxsImageEngine {
     const sessOpts: import("onnxruntime-web/webgpu").InferenceSession.SessionOptions = {
       executionProviders: [backend],
       graphOptimizationLevel: "all",
+      logSeverityLevel: 3,
     };
 
     let completedBytes = 0;
@@ -873,8 +874,12 @@ export class SdxsImageEngine {
     let latentTensor: import("onnxruntime-web/webgpu").Tensor | null = null;
     let vaeOut: Record<string, import("onnxruntime-web/webgpu").Tensor> | null = null;
 
+    const runOpts: import("onnxruntime-web/webgpu").InferenceSession.RunOptions = {
+      logSeverityLevel: 3,
+    };
+
     try {
-      clipOut = await this.textEncoder.run({ input_ids: clipInput });
+      clipOut = await this.textEncoder.run({ input_ids: clipInput }, runOpts);
       const encoderHiddenStates = clipOut.last_hidden_state;
 
       const initialNoise = generateGaussianLatents(SDXS_LATENT_COUNT, seed, SDXS_SIGMA);
@@ -891,11 +896,14 @@ export class SdxsImageEngine {
       ]);
       timestepTensor = new ort.Tensor("float32", new Float32Array([SDXS_TIMESTEP]), [1]);
 
-      unetOut = await this.unet.run({
-        sample: sampleTensor,
-        timestep: timestepTensor,
-        encoder_hidden_states: encoderHiddenStates,
-      });
+      unetOut = await this.unet.run(
+        {
+          sample: sampleTensor,
+          timestep: timestepTensor,
+          encoder_hidden_states: encoderHiddenStates,
+        },
+        runOpts,
+      );
 
       const epsData = unetOut.out_sample.data as Float32Array;
       const x0 = computeSdxsEulerStep(initialNoise, epsData, SDXS_SIGMA);
@@ -906,7 +914,7 @@ export class SdxsImageEngine {
         SDXS_LATENT_SIZE,
         SDXS_LATENT_SIZE,
       ]);
-      vaeOut = await this.vaeDecoder.run({ latent: latentTensor });
+      vaeOut = await this.vaeDecoder.run({ latent: latentTensor }, runOpts);
 
       const imageTensor = vaeOut.image.data as Float32Array;
       const rgba = nchwFloatToRgba(imageTensor, SDXS_IMAGE_SIZE, SDXS_IMAGE_SIZE);
