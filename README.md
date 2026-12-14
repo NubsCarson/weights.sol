@@ -39,12 +39,12 @@ All artifacts are permanently inscribed on Solana mainnet (`txv1`) and streamabl
 | `vocab.json` | 1.01 MiB (1,059,962 B) | CLIP tokenizer vocab | `sourceSig`: `29pN9wNnhhXDnpr6qUtzwZxHd7zKwgsewzsiwN76xxayYeTaCArtK3YS8KCRnWLxZizCEs66i6XgSr3XU858r39Q`<br>`sha256`: `e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349` |
 | `merges.txt` | 512.3 KiB (524,619 B) | CLIP BPE merges | `sourceSig`: `2DiBTWueqg66ZKxd5WurK8H5qVnGE9wk3Lmi4Q4a94GAiU6T5hWumkZ7gvnfrMzTWF9KfXWowubQqb4murQFDLNs`<br>`sha256`: `9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a` |
 | `vae_decoder.onnx` | 2.35 MiB (2,467,568 B) | TAESD VAE decoder | `sourceSig`: `oqwiSHrg7ekU6TFaqwpYxjpCEZPDKBZCoyb39raGEbtVLFJqwzFWV6tPBeBSV1BZouv92ywSrfRTcM263JZtrRa`<br>`sha256`: `75c5e431703b1d87bcc44f5610b49f6b73594b09857a2263958123afe0be7190` |
-| `cm_text_encoder.onnx` | 117.89 MiB (123,618,150 B) | CLIP text encoder (INT8) | `sourceSig`: `MdYymus2vfhRTmSrZb8JN2v6mdcv3ckSfiJyrFG5yKfbSLwMtpWwEk5j1qBXr6DE7MEsS7pab2oKwjFiof9ZJBR`<br>`sha256`: `61a0e2ce88d383e17cbb9be044a2bf01d5c3c1200095f4824c10ca4e2f1de374` |
-| `cm_unet.onnx` | 301.86 MiB (316,525,533 B) | SDXS UNet (INT8) | `sourceSig`: `4pe6jguWm74qdAVKenES2H8LUYSMjxTEfAagdxsqGQkyQh4LDoMeQerMGX4NGvDtAnYAt2CFnqTHNVMKrxCvxGXQ`<br>`sha256`: `a802eb2183e734ed338077e31ba679e69a54eb1e29bb06752fe5d11fef6df08b` |
+| `cm_text_encoder.onnx` | 117.89 MiB (123,618,150 B) | CLIP text encoder (INT8) | `sourceSig`: `MdYymus2vfhRTmSrZb8JN2v6mdcv3ckSfiJyrFG5yKfbSLwMtpWwEk5j1qBXr6DE7MEsS7pab2oKwjFiof9ZJBR`<br>`manifestSig`: `5B16yTd7SxB5iJFXLWTvw5uYTGaUfMeNKyXagwNJodLQ3f6SNz1kyU8fnxbdFx6XBXVpKwTDqHmd524Y77aQ6zao`<br>`infoHash`: `79504560ec4087ed3dbe0caa8816d26204f18281`<br>`sha256`: `61a0e2ce88d383e17cbb9be044a2bf01d5c3c1200095f4824c10ca4e2f1de374` |
+| `cm_unet.onnx` | 301.86 MiB (316,525,533 B) | SDXS UNet (INT8) | `sourceSig`: `4pe6jguWm74qdAVKenES2H8LUYSMjxTEfAagdxsqGQkyQh4LDoMeQerMGX4NGvDtAnYAt2CFnqTHNVMKrxCvxGXQ`<br>`manifestSig`: `4bjZoxamiJcSisyMsbBe6BrP5284Tducu6mpiB71euBNWPXGVnsyiVSrPHsUxVb8fL5PCzYqre3cegZV1W4RVWJV`<br>`infoHash`: `7c81866558a6b98407d6b19a62d4a36d926da848`<br>`sha256`: `a802eb2183e734ed338077e31ba679e69a54eb1e29bb06752fe5d11fef6df08b` |
 
 ### On-Chain Site Source (IQ Git)
 
-- **IQ Git repo (`weights.sol.site`) V1.3 tree sig:** `2A7ijC5cqgRG3HFCfxP5739YbEn2szRRdHCkmhdtoryHn4z3cKc3WSKaLuFu8ZyUC8dhdCXVjPSgLs51VqWVLMVG`
+- **IQ Git repo (`weights.sol.site`) V2.0 tree sig:** `4f3csgjjPBckvSC6Ec9JxL3nwznF8fMjFGfxdbW9z7yjbf1ed4y3PGyqk7UAUmX4A5XsrViGM3rAdoJHn6R9sSVM`
 
 ## Offline Verification (`curl` + `shasum`)
 
