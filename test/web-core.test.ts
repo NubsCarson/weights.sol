@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildPromptWithAttachments,
   isAcceptedTextFilename,
@@ -34,9 +36,34 @@ import {
   resolveModelUrl,
 } from "../src/forever-magnet.ts";
 import { isGgufMagic, parseContentRangeTotal } from "../src/gguf-verify.ts";
+import {
+  IQ_BURNER_DERIVE_MESSAGE,
+  IQ_DB_ROOT_LABEL,
+  IQ_FEED_TABLE_LABEL,
+  IQ_FEED_TABLE_PDA,
+  IQ_PROGRAM_ID,
+  buildFeedImageRow,
+  buildImageDataUrl,
+  buildInscriptionLinks,
+  countInscriptionChunks,
+  estimateInscriptionCost,
+} from "../src/iq-inscribe.ts";
 import { parseMarkdownBlocks, tokenizeInlineMarkdown } from "../src/markdown.ts";
 import { buildCurlLlamaSnippet } from "../src/snippets.ts";
 import { DEFAULT_SETTINGS, normalizeSettings, sanitizeHttpUrl } from "../src/settings.ts";
+import {
+  SOLANA_MAINNET,
+  connectSolanaWallet,
+  disconnectSolanaWallet,
+  encodeBase58,
+  getActiveWallet,
+  listSolanaWallets,
+  onWalletsChanged,
+  registerStandardWallets,
+  restoreSolanaWallet,
+  shortenSolanaAddress,
+  type WalletStandardWallet,
+} from "../src/solana-wallets.ts";
 import {
   estimateTokenCount,
   finalizeAssistantOutput,
@@ -519,5 +546,321 @@ describe("weights.sol core logic", () => {
     // 2x1 NCHW image: pixel0=(-1, 0, 1) -> (0, 128, 255, 255); pixel1=(-2, 2, 0.5) -> clamped (0, 255, 191, 255)
     const rgba = nchwFloatToRgba(new Float32Array([-1, -2, 0, 2, 1, 0.5]), 2, 1);
     expect(Array.from(rgba)).toEqual([0, 128, 255, 255, 0, 255, 191, 255]);
+  });
+});
+
+describe("IQ profile inscription and Solana wallet layer", () => {
+  const SAMPLE_OWNER = encodeBase58(Uint8Array.from({ length: 32 }, (_, i) => i + 1));
+  const SAMPLE_OWNER_BYTES = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+  const OTHER_OWNER_BYTES = Uint8Array.from({ length: 32 }, (_, i) => i + 2);
+
+  afterEach(async () => {
+    await disconnectSolanaWallet();
+    vi.unstubAllGlobals();
+  });
+
+  it("formats RFC 2397 ;name= data URLs and global-feed row JSON matching iqlabs.dev", () => {
+    expect(IQ_PROGRAM_ID).toBe("9KLLchQVJpGkw4jPuUmnvqESdR7mtNCYr3qS4iQLabs");
+    expect(IQ_DB_ROOT_LABEL).toBe("iq6900-codein-feed-v1");
+    expect(IQ_FEED_TABLE_LABEL).toBe("global-feed");
+    expect(IQ_FEED_TABLE_PDA).toBe("3p1BeC2h2YeR51n4yGp4shv21P6QQ6q6phev2JDN54gA");
+    expect(IQ_BURNER_DERIVE_MESSAGE).toBe(
+      "IQ6900 code-in burner v1. Sign to unlock your inscription wallet. This costs nothing and never leaves your browser.",
+    );
+
+    const sampleWebp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    const webpUrl = buildImageDataUrl(sampleWebp, "image/webp", 424242);
+    expect(webpUrl).toMatch(/^data:image\/webp;name=weights-sdxs-424242\.webp;base64,[A-Za-z0-9+/=]+$/);
+
+    const pngUrl = buildImageDataUrl(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), "image/png", 7);
+    expect(pngUrl).toMatch(/^data:image\/png;name=weights-sdxs-7\.png;base64,[A-Za-z0-9+/=]+$/);
+
+    const built = buildFeedImageRow(webpUrl, SAMPLE_OWNER);
+    expect(JSON.parse(built.json)).toEqual({
+      kind: "image",
+      body: webpUrl,
+      who: SAMPLE_OWNER,
+    });
+    expect(built.row).toEqual({ kind: "image", body: webpUrl, who: SAMPLE_OWNER });
+    expect(built.byteLength).toBe(new TextEncoder().encode(built.json).length);
+  });
+
+  it("calculates chunk tiers and live SOL cost for inline, linked-list, session, and returning users", () => {
+    expect(countInscriptionChunks(2500)).toBe(1);
+    expect(countInscriptionChunks(3600)).toBe(1);
+    expect(countInscriptionChunks(3601)).toBe(2);
+    expect(countInscriptionChunks(32_400)).toBe(9);
+    expect(countInscriptionChunks(32_401)).toBe(10);
+
+    // 1 chunk clearly inline (<= 3000 B): 0.001 SOL protocol fee, 0 session rent
+    const inlineReturning = estimateInscriptionCost(2500, {
+      accountRent: 0,
+      sessionRent: 1_545_120,
+      rentMin: 890_880,
+    });
+    expect(inlineReturning.chunks).toBe(1);
+    expect(inlineReturning.method).toBe("inline");
+    expect(inlineReturning.protocolFeeLamports).toBe(1_000_000);
+    expect(inlineReturning.sessionRentLamports).toBe(0);
+    expect(inlineReturning.initRentLamports).toBe(0);
+    expect(inlineReturning.networkLamports).toBe(15_000);
+    expect(inlineReturning.estimatedSpentLamports).toBe(1_015_000);
+    expect(inlineReturning.cushionLamports).toBe(10_890_880);
+    expect(inlineReturning.totalFundingLamports).toBe(11_905_880);
+
+    // 1 chunk near 3600 B cap (> 3000 B): conservatively falls to linked-list 0.003 SOL fee
+    const nearCap = estimateInscriptionCost(3200, { accountRent: 0 });
+    expect(nearCap.chunks).toBe(1);
+    expect(nearCap.method).toBe("linked-list");
+    expect(nearCap.protocolFeeLamports).toBe(3_000_000);
+    expect(nearCap.sessionRentLamports).toBe(0);
+
+    // 9 chunks linked-list: 0.003 SOL protocol fee, 0 session rent
+    const linkedList = estimateInscriptionCost(32_400, {
+      accountRent: 0,
+      sessionRent: 1_545_120,
+      rentMin: 890_880,
+    });
+    expect(linkedList.chunks).toBe(9);
+    expect(linkedList.method).toBe("linked-list");
+    expect(linkedList.protocolFeeLamports).toBe(3_000_000);
+    expect(linkedList.sessionRentLamports).toBe(0);
+    expect(linkedList.networkLamports).toBe(55_000);
+    expect(linkedList.estimatedSpentLamports).toBe(3_055_000);
+
+    // 10+ chunks session: 0.005 SOL protocol fee + live session rent
+    const sessionReturning = estimateInscriptionCost(36_001, {
+      accountRent: 0,
+      sessionRent: 1_545_120,
+      rentMin: 890_880,
+    });
+    expect(sessionReturning.chunks).toBe(11);
+    expect(sessionReturning.method).toBe("session");
+    expect(sessionReturning.protocolFeeLamports).toBe(5_000_000);
+    expect(sessionReturning.sessionRentLamports).toBe(1_545_120);
+    expect(sessionReturning.initRentLamports).toBe(0);
+    expect(sessionReturning.networkLamports).toBe(65_000);
+    expect(sessionReturning.estimatedSpentLamports).toBe(6_610_120);
+
+    // First-time user includes burner account init rent
+    const sessionNewUser = estimateInscriptionCost(36_001, {
+      accountRent: 69_307_680,
+      sessionRent: 1_545_120,
+      rentMin: 890_880,
+    });
+    expect(sessionNewUser.initRentLamports).toBe(69_307_680);
+    expect(sessionNewUser.estimatedSpentLamports).toBe(
+      sessionReturning.estimatedSpentLamports + 69_307_680,
+    );
+  });
+
+  it("builds exact IQ Profile, Board, bare /img/<sig>, NFT, and Solscan links", () => {
+    const links = buildInscriptionLinks(SAMPLE_SIG, SAMPLE_OWNER);
+    expect(links.profileUrl).toBe(`https://browser.iqlabs.dev/${SAMPLE_OWNER}`);
+    expect(links.boardUrl).toBe(`https://iqlabs.dev/?menu=codein&post=${SAMPLE_SIG}`);
+    expect(links.imageUrl).toBe(`https://gateway.iqlabs.dev/img/${SAMPLE_SIG}`);
+    expect(links.imageUrl.endsWith(".webp")).toBe(false);
+    expect(links.nftUrl).toBe(`https://inscribe.codes/?view=nft&single=${SAMPLE_SIG}`);
+    expect(links.solscanUrl).toBe(`https://solscan.io/tx/${SAMPLE_SIG}`);
+    expect(shortenSolanaAddress(SAMPLE_OWNER)).toBe(
+      `${SAMPLE_OWNER.slice(0, 4)}...${SAMPLE_OWNER.slice(-4)}`,
+    );
+  });
+
+  it("prefers injected Phantom/Backpack, falls back to Wallet Standard, enforces mainnet, and handles disconnect", async () => {
+    const storageMap = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storageMap.delete(k);
+      },
+    });
+
+    let phantomConnected = false;
+    const injectedPhantom = {
+      get publicKey() {
+        return phantomConnected ? { toBase58: () => SAMPLE_OWNER, toString: () => SAMPLE_OWNER } : null;
+      },
+      connect: vi.fn(async () => {
+        phantomConnected = true;
+      }),
+      disconnect: vi.fn(async () => {
+        phantomConnected = false;
+      }),
+      signMessage: vi.fn(async () => ({ signature: new Uint8Array(64).fill(9) })),
+      signTransaction: vi.fn(async <T>(tx: T) => tx),
+    };
+
+    let backpackConnected = false;
+    const injectedBackpack = {
+      get publicKey() {
+        return backpackConnected ? { toBase58: () => SAMPLE_OWNER, toString: () => SAMPLE_OWNER } : null;
+      },
+      connect: vi.fn(async () => {
+        backpackConnected = true;
+      }),
+      disconnect: vi.fn(async () => {
+        backpackConnected = false;
+      }),
+      signMessage: vi.fn(async () => new Uint8Array(64).fill(7)),
+      signTransaction: vi.fn(async <T>(tx: T) => tx),
+    };
+
+    vi.stubGlobal("window", {
+      phantom: { solana: injectedPhantom },
+      backpack: injectedBackpack,
+    });
+
+    const stdPhantom: WalletStandardWallet = {
+      name: "Phantom",
+      icon: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+      chains: [SOLANA_MAINNET],
+      features: {
+        "standard:connect": {
+          connect: async () => ({
+            accounts: [{ address: SAMPLE_OWNER, publicKey: SAMPLE_OWNER_BYTES, chains: [SOLANA_MAINNET] }],
+          }),
+        },
+      },
+    };
+
+    const stdJupiterMainnet: WalletStandardWallet = {
+      name: "Jupiter",
+      chains: [SOLANA_MAINNET],
+      features: {
+        "standard:connect": {
+          connect: async () => ({
+            accounts: [{ address: SAMPLE_OWNER, publicKey: SAMPLE_OWNER_BYTES, chains: [SOLANA_MAINNET] }],
+          }),
+        },
+        "solana:signMessage": {
+          signMessage: async () => [{ signature: new Uint8Array(64).fill(3) }],
+        },
+        "solana:signTransaction": {
+          signTransaction: async ({ transaction }: { transaction: Uint8Array }) => [
+            { signedTransaction: transaction },
+          ],
+        },
+      },
+    };
+
+    const stdDevnetOnly: WalletStandardWallet = {
+      name: "DevnetWallet",
+      chains: ["solana:devnet"],
+      features: {
+        "standard:connect": {
+          connect: async () => ({
+            accounts: [{ address: SAMPLE_OWNER, publicKey: SAMPLE_OWNER_BYTES, chains: ["solana:devnet"] }],
+          }),
+        },
+      },
+    };
+
+    const stdMismatchedKey: WalletStandardWallet = {
+      name: "BadKeyWallet",
+      chains: [SOLANA_MAINNET],
+      features: {
+        "standard:connect": {
+          connect: async () => ({
+            accounts: [{ address: SAMPLE_OWNER, publicKey: OTHER_OWNER_BYTES, chains: [SOLANA_MAINNET] }],
+          }),
+        },
+      },
+    };
+
+    const changeSpy = vi.fn();
+    const unsubChanges = onWalletsChanged(changeSpy);
+    const unregister = registerStandardWallets(
+      stdPhantom,
+      stdJupiterMainnet,
+      stdDevnetOnly,
+      stdMismatchedKey,
+    );
+
+    try {
+      expect(changeSpy).toHaveBeenCalledTimes(1);
+
+      const discovered = listSolanaWallets();
+      const phantomEntry = discovered.find((w) => w.name === "Phantom");
+      const backpackEntry = discovered.find((w) => w.name === "Backpack");
+      const jupiterEntry = discovered.find((w) => w.name === "Jupiter");
+
+      // Injected Phantom & Backpack beat Wallet Standard wrappers (and Phantom borrows the standard icon).
+      expect(phantomEntry?.id).toBe("inj:Phantom");
+      expect(phantomEntry?.kind).toBe("injected");
+      expect(phantomEntry?.icon).toBe(stdPhantom.icon);
+      expect(backpackEntry?.id).toBe("inj:Backpack");
+      expect(backpackEntry?.kind).toBe("injected");
+      // Wallet Standard fallback handles non-injected wallets.
+      expect(jupiterEntry?.id).toBe("std:Jupiter");
+      expect(jupiterEntry?.kind).toBe("standard");
+
+      // Mainnet enforcement and pubkey byte verification on Wallet Standard wallets.
+      await expect(connectSolanaWallet("std:DevnetWallet")).rejects.toThrow(/solana:mainnet/i);
+      await expect(connectSolanaWallet("std:BadKeyWallet")).rejects.toThrow(/do not match/i);
+
+      // Connect injected Phantom, persist id, disconnect, and verify silent restore stays disconnected.
+      const connected = await connectSolanaWallet("inj:Phantom");
+      expect(connected.publicKey).toBe(SAMPLE_OWNER);
+      expect(getActiveWallet()?.id).toBe("inj:Phantom");
+      expect(storageMap.get("weights_sol_wallet_v1")).toBe("inj:Phantom");
+
+      await disconnectSolanaWallet();
+      expect(getActiveWallet()).toBeNull();
+      expect(injectedPhantom.disconnect).toHaveBeenCalledTimes(1);
+      expect(await restoreSolanaWallet()).toBeNull();
+
+      // Wallet Standard connect + signMessage + signSerializedTransaction work without @solana/web3.js.
+      const stdConnected = await connectSolanaWallet("std:Jupiter");
+      expect(stdConnected.publicKey).toBe(SAMPLE_OWNER);
+      const signedMsg = await stdConnected.signMessage(new Uint8Array([1, 2, 3]));
+      expect(signedMsg.length).toBe(64);
+      const signedTx = await stdConnected.signSerializedTransaction(new Uint8Array([9, 8, 7]));
+      expect(Array.from(signedTx)).toEqual([9, 8, 7]);
+    } finally {
+      unregister();
+      unsubChanges();
+    }
+  });
+
+  it("keeps @solana/web3.js, @iqlabs-official/solana-sdk, and iq-inscribe isolated from eager chunks", () => {
+    const rootDir = path.resolve(import.meta.dirname, "..");
+
+    // Static source import check (always enforced, even before vite build).
+    const eagerFiles = [
+      "src/App.tsx",
+      "src/components/ImageStudio.tsx",
+      "src/components/InscribeModal.tsx",
+      "src/solana-wallets.ts",
+    ];
+    for (const rel of eagerFiles) {
+      const src = fs.readFileSync(path.join(rootDir, rel), "utf8");
+      const staticImportLines = src
+        .split("\n")
+        .filter((line) => /^\s*import\s+(?!type\b)/.test(line))
+        .join("\n");
+      expect(staticImportLines).not.toMatch(/@solana\/web3\.js|@iqlabs-official\/solana-sdk|@coral-xyz\/anchor|["']buffer["']|iq-inscribe\.ts/);
+    }
+
+    // Built bundle verification when dist/assets exists.
+    const assetsDir = path.join(rootDir, "dist", "assets");
+    if (fs.existsSync(assetsDir)) {
+      const files = fs.readdirSync(assetsDir);
+      const indexChunks = files.filter((f) => /^index-.*\.js$/.test(f));
+      const imageStudioChunks = files.filter((f) => /^ImageStudio-.*\.js$/.test(f));
+      expect(indexChunks.length).toBeGreaterThan(0);
+      expect(imageStudioChunks.length).toBeGreaterThan(0);
+
+      for (const file of [...indexChunks, ...imageStudioChunks]) {
+        const content = fs.readFileSync(path.join(assetsDir, file), "utf8");
+        expect(content).not.toContain("@solana/web3.js");
+        expect(content).not.toContain("iq6900-codein-feed-v1");
+        expect(content).not.toContain("9KLLchQVJpGkw4jPuUmnvqESdR7mtNCYr3qS4iQLabs");
+        expect(content).not.toContain("BorshAccountsCoder");
+      }
+    }
   });
 });

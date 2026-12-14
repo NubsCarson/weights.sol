@@ -1495,6 +1495,7 @@ export function App() {
               isLocalPreview={isLocalPreview}
               primaryGateway={settings.primaryGateway}
               fallbackGateway={settings.fallbackGateway}
+              solanaRpcUrl={settings.solanaRpcUrl}
               strictSha256={settings.strictSha256}
               onBeforeLoadEngine={handleBeforeLoadImageEngine}
               registerUnload={registerImageUnload}

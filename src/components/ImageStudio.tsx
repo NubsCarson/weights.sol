@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { FOREVER_MAGNET_URL, IQLABS_URL, SDXS_IMAGE_MODEL } from "../config.ts";
 import { formatBytes } from "../forever-magnet.ts";
 import {
@@ -18,8 +18,12 @@ import {
   RefreshIcon,
   SparkleIcon,
   TrashIcon,
+  UploadIcon,
   WeightsMarkIcon,
 } from "./Icons.tsx";
+import type { InscribedImageRecord } from "./InscribeModal.tsx";
+
+const InscribeModal = lazy(() => import("./InscribeModal.tsx"));
 
 const MAX_SESSION_IMAGES = 24;
 
@@ -31,6 +35,7 @@ interface SessionImageItem {
   readonly elapsedMs: number;
   readonly blob: Blob;
   readonly objectUrl: string;
+  readonly inscription?: InscribedImageRecord;
 }
 
 const IMAGE_STARTER_PROMPTS = [
@@ -73,6 +78,7 @@ export function ImageStudio({
   isLocalPreview,
   primaryGateway,
   fallbackGateway,
+  solanaRpcUrl,
   strictSha256,
   onBeforeLoadEngine,
   registerUnload,
@@ -82,6 +88,7 @@ export function ImageStudio({
   readonly isLocalPreview: boolean;
   readonly primaryGateway: string;
   readonly fallbackGateway: string;
+  readonly solanaRpcUrl: string;
   readonly strictSha256: boolean;
   readonly onBeforeLoadEngine: () => Promise<void>;
   readonly registerUnload: (fn: (() => Promise<void>) | null) => void;
@@ -113,6 +120,7 @@ export function ImageStudio({
   const galleryRef = useRef(gallery);
   galleryRef.current = gallery;
   const [activeImageId, setActiveImageId] = useState<string | null>(null);
+  const [inscribeTargetId, setInscribeTargetId] = useState<string | null>(null);
   const [copiedImage, setCopiedImage] = useState(false);
   const [copiedSeed, setCopiedSeed] = useState(false);
 
@@ -166,6 +174,9 @@ export function ImageStudio({
 
   const activeImage =
     gallery.find((item) => item.id === activeImageId) ?? gallery[0] ?? null;
+  const inscribeTarget = inscribeTargetId
+    ? gallery.find((item) => item.id === inscribeTargetId) ?? null
+    : null;
 
   function stopElapsedTimer() {
     if (timerRef.current !== null) {
@@ -350,6 +361,9 @@ export function ImageStudio({
     if (activeImageId === id) {
       setActiveImageId(remaining[0]?.id ?? null);
     }
+    if (inscribeTargetId === id) {
+      setInscribeTargetId(null);
+    }
     if (target) {
       URL.revokeObjectURL(target.objectUrl);
     }
@@ -361,6 +375,13 @@ export function ImageStudio({
     }
     setGallery([]);
     setActiveImageId(null);
+    setInscribeTargetId(null);
+  }
+
+  function handleMarkInscribed(imageId: string, record: InscribedImageRecord) {
+    setGallery((prev) =>
+      prev.map((item) => (item.id === imageId ? { ...item, inscription: record } : item)),
+    );
   }
 
   const progressPct =
@@ -500,6 +521,20 @@ export function ImageStudio({
                 <div className="image-actions-row">
                   <button
                     type="button"
+                    className={
+                      activeImage.inscription
+                        ? "image-action-btn image-action-btn-inscribed"
+                        : "image-action-btn image-action-btn-inscribe"
+                    }
+                    disabled={isBusy}
+                    data-testid="btn-inscribe-profile"
+                    onClick={() => setInscribeTargetId(activeImage.id)}
+                  >
+                    {activeImage.inscription ? <CheckIcon size={14} /> : <UploadIcon size={14} />}
+                    <span>{activeImage.inscription ? "Inscribed" : "Inscribe to Profile"}</span>
+                  </button>
+                  <button
+                    type="button"
                     className="image-action-btn"
                     data-testid="btn-download-png"
                     onClick={handleDownloadPng}
@@ -575,6 +610,16 @@ export function ImageStudio({
                             className="image-thumb-img"
                           />
                         </button>
+                        {item.inscription ? (
+                          <span
+                            className="image-thumb-inscribed"
+                            title="Inscribed on Solana"
+                            aria-label="Inscribed on Solana"
+                            data-testid="image-thumb-inscribed-badge"
+                          >
+                            <CheckIcon size={10} />
+                          </span>
+                        ) : null}
                         <button
                           type="button"
                           className="image-thumb-remove"
@@ -673,6 +718,17 @@ export function ImageStudio({
           .
         </p>
       </div>
+
+      {inscribeTarget ? (
+        <Suspense fallback={null}>
+          <InscribeModal
+            image={inscribeTarget}
+            defaultRpcUrl={solanaRpcUrl}
+            onClose={() => setInscribeTargetId(null)}
+            onInscribed={handleMarkInscribed}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

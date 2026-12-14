@@ -2024,6 +2024,22 @@ textarea:focus-visible {
   cursor: default;
 }
 
+.image-action-btn-inscribe {
+  background-color: var(--send-bg);
+  color: var(--send-fg);
+  border-color: transparent;
+}
+
+.image-action-btn-inscribe:hover:not(:disabled) {
+  background-color: var(--send-bg);
+  opacity: 0.88;
+}
+
+.image-action-btn-inscribed {
+  border-color: var(--status-ok);
+  color: var(--status-ok);
+}
+
 .image-prompt-input {
   padding-left: 10px;
 }
@@ -2157,6 +2173,21 @@ textarea:focus-visible {
 .image-thumb-wrap:hover .image-thumb-remove,
 .image-thumb-wrap:focus-within .image-thumb-remove {
   opacity: 1;
+}
+
+.image-thumb-inscribed {
+  position: absolute;
+  bottom: 3px;
+  left: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background-color: var(--status-ok);
+  color: #ffffff;
+  pointer-events: none;
 }
 
 /* Modal Dialog (Mobile OOM Guardrail) */
@@ -2599,6 +2630,423 @@ textarea:focus-visible {
 
 .danger-btn:hover {
   background-color: #b91c1c;
+}
+
+/* Inscribe to IQ Profile Modal */
+.modal-inscribe {
+  width: min(468px, 100%);
+  display: flex;
+  flex-direction: column;
+}
+
+.inscribe-title-wrap {
+  min-width: 0;
+}
+
+.inscribe-body {
+  gap: 14px;
+}
+
+.inscribe-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-sidebar);
+}
+
+.inscribe-preview-thumb {
+  width: 64px;
+  height: 64px;
+  flex: 0 0 64px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1px solid var(--border-subtle);
+  display: block;
+}
+
+.inscribe-preview-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inscribe-preview-prompt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.inscribe-preview-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.inscribe-status-ok-badge {
+  color: var(--status-ok);
+  border-color: var(--status-ok);
+}
+
+.inscribe-cost-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-bubble);
+}
+
+.inscribe-cost-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.inscribe-cost-row > span:first-child {
+  min-width: 0;
+}
+
+.inscribe-cost-muted {
+  color: var(--text-secondary);
+}
+
+.inscribe-cost-ok {
+  color: var(--status-ok);
+}
+
+.inscribe-cost-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.inscribe-cost-inline-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inscribe-cost-note {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.inscribe-wallet-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inscribe-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.inscribe-wallet-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.inscribe-text-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.inscribe-text-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.inscribe-text-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.inscribe-wallet-bar,
+.inscribe-wallet-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-main);
+  color: var(--text-primary);
+  font-size: 13.5px;
+  min-width: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.inscribe-wallet-option:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+}
+
+.inscribe-wallet-option:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.inscribe-wallet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inscribe-wallet-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.inscribe-wallet-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.inscribe-wallet-name {
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inscribe-wallet-addr,
+.inscribe-wallet-status {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.inscribe-wallet-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-sidebar);
+}
+
+.inscribe-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
+.inscribe-rpc-details {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+}
+
+.inscribe-rpc-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.inscribe-rpc-summary::-webkit-details-marker {
+  display: none;
+}
+
+.inscribe-rpc-summary:hover {
+  color: var(--text-primary);
+}
+
+.inscribe-rpc-chevron {
+  transition: transform 140ms ease;
+}
+
+.inscribe-rpc-details[open] .inscribe-rpc-chevron {
+  transform: rotate(90deg);
+}
+
+.inscribe-rpc-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  font-size: 11px;
+  color: var(--status-ok);
+}
+
+.inscribe-rpc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.inscribe-rpc-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.inscribe-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-sidebar);
+}
+
+.inscribe-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.inscribe-error-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--warn);
+  background-color: var(--bg-sidebar);
+}
+
+.inscribe-error-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.inscribe-error-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inscribe-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
+.inscribe-success-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.inscribe-success-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-bubble);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.inscribe-success-banner svg {
+  color: var(--status-ok);
+  margin-top: 2px;
+}
+
+.inscribe-links-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inscribe-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-main);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.inscribe-link-row:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.inscribe-copy-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.inscribe-copy-btn,
+.inscribe-submit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.inscribe-submit-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
 }
 
 /* 1:1 2026 ChatGPT Inline Voice Mode (Floating Cloudy Sphere + Settings Popover) */
@@ -3127,5 +3575,19 @@ textarea:focus-visible {
   .image-generate-btn {
     padding: 0 12px;
     font-size: 13px;
+  }
+
+  .inscribe-cost-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .inscribe-cost-val {
+    text-align: left;
+  }
+
+  .inscribe-copy-row {
+    grid-template-columns: 1fr;
   }
 }
