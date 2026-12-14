@@ -19,7 +19,10 @@ const MIME_TYPES = {
   ".wasm": "application/wasm",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".txt": "text/plain; charset=utf-8",
   ".gguf": "application/octet-stream",
+  ".onnx": "application/octet-stream",
+  ".onnx_data": "application/octet-stream",
 };
 
 function safeResolve(baseDir, relPath) {

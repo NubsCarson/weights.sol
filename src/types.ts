@@ -1,3 +1,28 @@
+export type AppMode = "chat" | "image";
+
+export type ImageBackend = "webgpu" | "wasm";
+
+export interface SdxsAssetSpec {
+  readonly key: "textEncoder" | "unet" | "vaeDecoder" | "vocab" | "merges";
+  readonly filename: string;
+  readonly label: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly localPath: string;
+  readonly sourceSig?: string;
+}
+
+export interface GeneratedImageItem {
+  readonly id: string;
+  readonly prompt: string;
+  readonly seed: number;
+  readonly backend: ImageBackend;
+  readonly elapsedMs: number;
+  readonly createdAt: number;
+  readonly blob: Blob;
+  readonly objectUrl: string;
+}
+
 export interface ModelEntry {
   readonly id: string;
   readonly name: string;

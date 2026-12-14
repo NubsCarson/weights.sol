@@ -11,8 +11,15 @@ import {
   upsertChatThread,
 } from "../src/chat-storage.ts";
 import {
+  CLIP_BOS_TOKEN_ID,
+  CLIP_EOS_TOKEN_ID,
+  CLIP_MAX_LENGTH,
+  ClipTokenizer,
+} from "../src/clip-tokenizer.ts";
+import {
   DEFAULT_MAX_TOKENS_THINKING,
   DEFAULT_REASONING_BUDGET_TOKENS,
+  SDXS_IMAGE_MODEL,
   VERIFIED_MODELS,
   resolveDefaultThreads,
 } from "../src/config.ts";
@@ -35,6 +42,14 @@ import {
   finalizeAssistantOutput,
   parseThinkOutput,
 } from "../src/thinking.ts";
+import {
+  SDXS_SIGMA,
+  computeSdxsEulerStep,
+  generateGaussianLatents,
+  nchwFloatToRgba,
+  resolveOrtWasmUrls,
+  resolveSdxsAssetUrls,
+} from "../src/sdxs-engine.ts";
 import { cleanTextForVoice } from "../src/voice-engine.ts";
 import { resolveWllamaWasmUrls } from "../src/wllama-engine.ts";
 
@@ -394,5 +409,115 @@ describe("weights.sol core logic", () => {
     expect(resolveDefaultThreads(8, true)).toBe(4);
     expect(resolveDefaultThreads(12, true)).toBe(4);
     expect(resolveDefaultThreads(16, true)).toBe(4);
+  });
+
+  it("encodes CLIP BPE prompts with BOS, EOS, BPE merges, and 77-token padding", () => {
+    const vocab: Record<string, number> = {
+      "<|startoftext|>": CLIP_BOS_TOKEN_ID,
+      "<|endoftext|>": CLIP_EOS_TOKEN_ID,
+      "c": 1,
+      "a": 2,
+      "t</w>": 3,
+      "ca": 4,
+      "cat</w>": 5,
+      "1</w>": 6,
+      "2</w>": 7,
+    };
+    const merges = ["#version: 0.2", "c a", "ca t</w>"].join("\n");
+    const tokenizer = new ClipTokenizer(vocab, merges);
+
+    const ids = tokenizer.encode("  CAT  12 ");
+    expect(ids).toBeInstanceOf(BigInt64Array);
+    expect(ids.length).toBe(CLIP_MAX_LENGTH);
+    expect(Number(ids[0])).toBe(CLIP_BOS_TOKEN_ID);
+    expect(Number(ids[1])).toBe(5); // merged "cat</w>"
+    expect(Number(ids[2])).toBe(6); // single digit "1</w>"
+    expect(Number(ids[3])).toBe(7); // single digit "2</w>"
+    expect(Number(ids[4])).toBe(CLIP_EOS_TOKEN_ID);
+    expect(Number(ids[76])).toBe(CLIP_EOS_TOKEN_ID);
+
+    // Long prompts truncate cleanly at 75 content tokens + BOS + EOS
+    const longIds = tokenizer.encode(Array(100).fill("cat").join(" "));
+    expect(Number(longIds[0])).toBe(CLIP_BOS_TOKEN_ID);
+    expect(Number(longIds[75])).toBe(5);
+    expect(Number(longIds[76])).toBe(CLIP_EOS_TOKEN_ID);
+  });
+
+  it("resolves ORT asyncify runtime URLs with same-origin .mjs glue and on-chain .wasm override", () => {
+    const loopback = resolveOrtWasmUrls({
+      gateway: "https://gateway.solanainternet.com",
+      hostname: "127.0.0.1",
+      baseURI: "http://127.0.0.1:4173/",
+      ortWasmSig: SAMPLE_SIG,
+    });
+    expect(loopback.isRemoteWasm).toBe(false);
+    expect(loopback.mjsUrl).toBe("http://127.0.0.1:4173/wasm/ort/ort-wasm-simd-threaded.asyncify.mjs");
+    expect(loopback.wasmUrl).toBe("http://127.0.0.1:4173/wasm/ort/ort-wasm-simd-threaded.asyncify.wasm");
+
+    const prodWithSig = resolveOrtWasmUrls({
+      gateway: "https://gateway.solanainternet.com/",
+      hostname: "weights.sol.site",
+      baseURI: "https://weights.sol.site/",
+      ortWasmSig: SAMPLE_SIG,
+    });
+    expect(prodWithSig.isRemoteWasm).toBe(true);
+    expect(prodWithSig.mjsUrl).toBe(
+      "https://weights.sol.site/wasm/ort/ort-wasm-simd-threaded.asyncify.mjs",
+    );
+    expect(prodWithSig.wasmUrl).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SIG}`);
+
+    const prodEmptySig = resolveOrtWasmUrls({
+      gateway: "https://gateway.solanainternet.com",
+      hostname: "weights.sol.site",
+      baseURI: "https://weights.sol.site/",
+      ortWasmSig: "",
+    });
+    expect(prodEmptySig.isRemoteWasm).toBe(false);
+    expect(prodEmptySig.wasmUrl).toBe(
+      "https://weights.sol.site/wasm/ort/ort-wasm-simd-threaded.asyncify.wasm",
+    );
+  });
+
+  it("resolves SDXS-512 asset URLs and verifies manifest byte totals and 1-step Euler math", () => {
+    expect(SDXS_IMAGE_MODEL.assets).toHaveLength(5);
+    const sumBytes = SDXS_IMAGE_MODEL.assets.reduce((acc, item) => acc + item.bytes, 0);
+    expect(sumBytes).toBe(SDXS_IMAGE_MODEL.totalBytes);
+    expect(SDXS_IMAGE_MODEL.totalBytes).toBe(444_195_832);
+
+    const sampleAsset = {
+      localPath: "./local-models/sdxs/cm_unet.onnx",
+      sourceSig: SAMPLE_SOURCE_SIG,
+    };
+    const localOrder = resolveSdxsAssetUrls(sampleAsset, {
+      primaryGateway: "https://gateway.solanainternet.com",
+      fallbackGateway: "https://gateway.iqlabs.dev",
+      preferLocal: true,
+      baseURI: "http://127.0.0.1:4173/",
+    });
+    expect(localOrder[0]).toBe("http://127.0.0.1:4173/local-models/sdxs/cm_unet.onnx");
+    expect(localOrder[1]).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`);
+
+    const prodOrder = resolveSdxsAssetUrls(sampleAsset, {
+      primaryGateway: "https://gateway.solanainternet.com/",
+      fallbackGateway: "https://gateway.iqlabs.dev/",
+      preferLocal: false,
+      baseURI: "https://weights.sol.site/",
+    });
+    expect(prodOrder[0]).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`);
+    expect(prodOrder[1]).toBe(`https://gateway.iqlabs.dev/media/${SAMPLE_SOURCE_SIG}`);
+
+    const a1 = generateGaussianLatents(16, 42, SDXS_SIGMA);
+    const a2 = generateGaussianLatents(16, 42, SDXS_SIGMA);
+    const b1 = generateGaussianLatents(16, 43, SDXS_SIGMA);
+    expect(Array.from(a1)).toEqual(Array.from(a2));
+    expect(Array.from(a1)).not.toEqual(Array.from(b1));
+    expect(Array.from(a1).every((v) => Number.isFinite(v))).toBe(true);
+
+    const step = computeSdxsEulerStep(new Float32Array([10, -4]), new Float32Array([0.5, -0.25]), 2);
+    expect(Array.from(step)).toEqual([9, -3.5]);
+
+    // 2x1 NCHW image: pixel0=(-1, 0, 1) -> (0, 128, 255, 255); pixel1=(-2, 2, 0.5) -> clamped (0, 255, 191, 255)
+    const rgba = nchwFloatToRgba(new Float32Array([-1, -2, 0, 2, 1, 0.5]), 2, 1);
+    expect(Array.from(rgba)).toEqual([0, 128, 255, 255, 0, 255, 191, 255]);
   });
 });

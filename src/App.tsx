@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ACCEPTED_FILE_INPUT,
   buildPromptWithAttachments,
@@ -47,6 +47,7 @@ import {
   FOREVER_MAGNET_URL,
   IQLABS_URL,
   MOBILE_SAFE_MAX_BYTES,
+  SDXS_IMAGE_MODEL,
   SITE_DOMAIN,
   VERIFIED_MODELS,
 } from "./config.ts";
@@ -70,12 +71,14 @@ import {
   resolveModelUrl,
   syncForeverMagnetBoard,
 } from "./forever-magnet.ts";
-import type { ChatMessage, ChatThread, ModelEntry } from "./types.ts";
+import type { AppMode, ChatMessage, ChatThread, ImageBackend, ModelEntry } from "./types.ts";
 import {
   getSpeechRecognitionCtor,
   isSpeechSynthesisSupported,
 } from "./voice-engine.ts";
 import { BrowserWeightEngine, type LoadProgressEvent } from "./wllama-engine.ts";
+
+const ImageStudio = lazy(() => import("./components/ImageStudio.tsx"));
 
 const SYSTEM_PROMPT =
   "You are a helpful, clear, and concise AI assistant running locally in the user's browser.";
@@ -153,6 +156,20 @@ export function App() {
   const [pendingDeleteChat, setPendingDeleteChat] = useState<ChatThread | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobileViewport());
+  const [appMode, setAppMode] = useState<AppMode>(() =>
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("mode")?.toLowerCase() === "image"
+      ? "image"
+      : "chat",
+  );
+  const [imageStudioMounted, setImageStudioMounted] = useState<boolean>(() => appMode === "image");
+  const [imageStatus, setImageStatus] = useState<{
+    readonly loaded: boolean;
+    readonly loading: boolean;
+    readonly generating: boolean;
+    readonly backend: ImageBackend | null;
+  }>({ loaded: false, loading: false, generating: false, backend: null });
+  const unloadImageEngineRef = useRef<(() => Promise<void>) | null>(null);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [thinkingEnabled, setThinkingEnabled] = useState(false);
 
@@ -267,8 +284,48 @@ export function App() {
       abortLoadRef.current?.abort();
       abortGenRef.current?.abort();
       void engineRef.current?.unload();
+      void unloadImageEngineRef.current?.();
     };
   }, []);
+
+  const registerImageUnload = useCallback((fn: (() => Promise<void>) | null) => {
+    unloadImageEngineRef.current = fn;
+  }, []);
+
+  const handleBeforeLoadImageEngine = useCallback(async () => {
+    abortGenRef.current?.abort();
+    abortLoadRef.current?.abort();
+    await engineRef.current?.unload();
+    setLoadedModelId(null);
+    setLoadingModelId(null);
+    setLoadProgress(null);
+  }, []);
+
+  const handleImageStatusChange = useCallback(
+    (status: {
+      readonly loaded: boolean;
+      readonly loading: boolean;
+      readonly generating: boolean;
+      readonly backend: ImageBackend | null;
+    }) => {
+      setImageStatus(status);
+    },
+    [],
+  );
+
+  function handleSelectMode(next: AppMode) {
+    setAppMode(next);
+    if (next === "image") {
+      setImageStudioMounted(true);
+      setModelPopoverOpen(false);
+      setVoiceActive(false);
+      setVoiceSettingsOpen(false);
+      setDictating(false);
+    }
+    if (isMobileViewport()) {
+      setSidebarOpen(false);
+    }
+  }
 
   function handleViewportScroll() {
     const el = viewportRef.current;
@@ -335,6 +392,7 @@ export function App() {
 
     abortGenRef.current?.abort();
     abortLoadRef.current?.abort();
+    await unloadImageEngineRef.current?.();
     const controller = new AbortController();
     abortLoadRef.current = controller;
 
@@ -428,6 +486,7 @@ export function App() {
   }
 
   function handleNewChat() {
+    setAppMode("chat");
     setDictating(false);
     abortGenRef.current?.abort();
     setGenerating(false);
@@ -512,6 +571,7 @@ export function App() {
   function handleSelectChat(chatId: string) {
     const found = chats.find((c) => c.id === chatId);
     if (!found) return;
+    setAppMode("chat");
     abortGenRef.current?.abort();
     setGenerating(false);
     setRuntimeError(null);
@@ -886,6 +946,8 @@ export function App() {
       <Sidebar
         chats={chats}
         activeChatId={activeChat.id}
+        appMode={appMode}
+        onSelectMode={handleSelectMode}
         onNewChat={handleNewChat}
         onSelectChat={handleSelectChat}
         onRenameChat={handleRenameChat}
@@ -924,57 +986,105 @@ export function App() {
             >
               <PanelLeftIcon size={19} />
             </button>
-            <button
-              type="button"
-              className="icon-btn sidebar-open-btn new-chat-top-btn"
-              title="New chat"
-              aria-label="New chat"
-              onClick={handleNewChat}
-            >
-              <SquarePenIcon size={19} />
-            </button>
+            {appMode === "chat" ? (
+              <>
+                <button
+                  type="button"
+                  className="icon-btn sidebar-open-btn new-chat-top-btn"
+                  title="New chat"
+                  aria-label="New chat"
+                  onClick={handleNewChat}
+                >
+                  <SquarePenIcon size={19} />
+                </button>
 
-            <div className="model-picker-wrap">
-              <button
-                type="button"
-                className="model-picker-btn"
-                data-model-picker-trigger="true"
-                aria-expanded={modelPopoverOpen}
-                aria-haspopup="dialog"
-                aria-label="Choose model"
-                onClick={() => setModelPopoverOpen((prev) => !prev)}
-              >
-                <span className="model-name">{activePickerLabel}</span>
-                {loadingModelId ? (
-                  <span className="model-dot loading" aria-label="Loading" />
-                ) : loadedModel ? (
+                <div className="model-picker-wrap">
+                  <button
+                    type="button"
+                    className="model-picker-btn"
+                    data-model-picker-trigger="true"
+                    aria-expanded={modelPopoverOpen}
+                    aria-haspopup="dialog"
+                    aria-label="Choose model"
+                    onClick={() => setModelPopoverOpen((prev) => !prev)}
+                  >
+                    <span className="model-name">{activePickerLabel}</span>
+                    {loadingModelId ? (
+                      <span className="model-dot loading" aria-label="Loading" />
+                    ) : loadedModel ? (
+                      <span className="model-dot ready" aria-label="Loaded" />
+                    ) : null}
+                    <ChevronDownIcon size={15} className="model-picker-chevron" />
+                  </button>
+
+                  <ModelPopover
+                    open={modelPopoverOpen}
+                    onClose={() => setModelPopoverOpen(false)}
+                    verifiedModels={verified}
+                    communityModels={community}
+                    directModel={directModel}
+                    selectedModelId={selectedModel.id}
+                    loadedModelId={loadedModelId}
+                    loadingModelId={loadingModelId}
+                    loadProgressPct={progressPct}
+                    gateway={settings.primaryGateway}
+                    boardStatus={boardStatus}
+                    syncingBoard={syncingBoard}
+                    onSyncBoard={() => void runBoardSync()}
+                    onSelectAndLoad={requestLoadModel}
+                    onSelectDirectSig={handleSelectDirectSig}
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="image-header-pill" data-testid="image-header-model">
+                <span className="model-name">{SDXS_IMAGE_MODEL.shortName}</span>
+                {imageStatus.loading || imageStatus.generating ? (
+                  <span className="model-dot loading" aria-label="Working" />
+                ) : imageStatus.loaded ? (
                   <span className="model-dot ready" aria-label="Loaded" />
                 ) : null}
-                <ChevronDownIcon size={15} className="model-picker-chevron" />
-              </button>
-
-              <ModelPopover
-                open={modelPopoverOpen}
-                onClose={() => setModelPopoverOpen(false)}
-                verifiedModels={verified}
-                communityModels={community}
-                directModel={directModel}
-                selectedModelId={selectedModel.id}
-                loadedModelId={loadedModelId}
-                loadingModelId={loadingModelId}
-                loadProgressPct={progressPct}
-                gateway={settings.primaryGateway}
-                boardStatus={boardStatus}
-                syncingBoard={syncingBoard}
-                onSyncBoard={() => void runBoardSync()}
-                onSelectAndLoad={requestLoadModel}
-                onSelectDirectSig={handleSelectDirectSig}
-              />
-            </div>
+                {imageStatus.backend ? (
+                  <span className="model-badge image-header-backend">
+                    {imageStatus.backend === "webgpu" ? "WebGPU" : "WASM"}
+                  </span>
+                ) : null}
+              </div>
+            )}
           </div>
 
           <div className="top-bar-right">
-            {voiceActive ? (
+            <div
+              className="segmented-control mode-switch"
+              role="tablist"
+              aria-label="App mode"
+              data-testid="mode-switch"
+            >
+              <button
+                type="button"
+                role="tab"
+                className="seg-btn"
+                aria-selected={appMode === "chat"}
+                data-active={appMode === "chat" ? "true" : "false"}
+                data-testid="mode-btn-chat"
+                onClick={() => handleSelectMode("chat")}
+              >
+                Chat
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="seg-btn"
+                aria-selected={appMode === "image"}
+                data-active={appMode === "image" ? "true" : "false"}
+                data-testid="mode-btn-image"
+                onClick={() => handleSelectMode("image")}
+              >
+                Image
+              </button>
+            </div>
+
+            {appMode === "chat" && voiceActive ? (
               <div className="voice-settings-wrap">
                 <button
                   type="button"
@@ -1012,6 +1122,8 @@ export function App() {
             </button>
           </div>
         </header>
+
+        <div className="chat-mode-shell" hidden={appMode !== "chat"}>
 
         {loadingModelId && loadProgress ? (
           <div className="load-strip" role="status" aria-live="polite">
@@ -1120,7 +1232,10 @@ export function App() {
           )}
         </main>
 
-        <div className="composer-shell" data-centered={isEmptyChat && !voiceActive ? "true" : "false"}>
+        <div
+          className="composer-shell"
+          data-centered={appMode === "chat" && isEmptyChat && !voiceActive ? "true" : "false"}
+        >
           {showScrollDown && !isEmptyChat && !voiceActive ? (
             <button
               type="button"
@@ -1376,6 +1491,29 @@ export function App() {
             .
           </p>
         </div>
+        </div>
+
+        {imageStudioMounted ? (
+          <Suspense
+            fallback={
+              <div className="image-studio-loading" hidden={appMode !== "image"}>
+                <span className="thinking-orb" aria-hidden="true" />
+                <span>Loading Image Studio...</span>
+              </div>
+            }
+          >
+            <ImageStudio
+              visible={appMode === "image"}
+              isLocalPreview={isLocalPreview}
+              primaryGateway={settings.primaryGateway}
+              fallbackGateway={settings.fallbackGateway}
+              strictSha256={settings.strictSha256}
+              onBeforeLoadEngine={handleBeforeLoadImageEngine}
+              registerUnload={registerImageUnload}
+              onStatusChange={handleImageStatusChange}
+            />
+          </Suspense>
+        ) : null}
       </div>
 
       <OomModal

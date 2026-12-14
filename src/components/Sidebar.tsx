@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { FOREVER_MAGNET_URL, SITE_DOMAIN } from "../config.ts";
-import type { ChatThread } from "../types.ts";
+import type { AppMode, ChatThread } from "../types.ts";
 import {
   CheckIcon,
   CloseIcon,
+  ImageIcon,
   PanelLeftIcon,
   PencilIcon,
   SettingsIcon,
@@ -15,6 +16,8 @@ import {
 export function Sidebar({
   chats,
   activeChatId,
+  appMode,
+  onSelectMode,
   onNewChat,
   onSelectChat,
   onRenameChat,
@@ -24,6 +27,8 @@ export function Sidebar({
 }: {
   readonly chats: readonly ChatThread[];
   readonly activeChatId: string;
+  readonly appMode: AppMode;
+  readonly onSelectMode: (mode: AppMode) => void;
   readonly onNewChat: () => void;
   readonly onSelectChat: (chatId: string) => void;
   readonly onRenameChat: (chatId: string, title: string) => void;
@@ -77,6 +82,15 @@ export function Sidebar({
         <button type="button" className="sidebar-action-item" onClick={onNewChat}>
           <SquarePenIcon size={17} />
           <span>New chat</span>
+        </button>
+        <button
+          type="button"
+          className="sidebar-action-item"
+          data-active={appMode === "image" ? "true" : "false"}
+          onClick={() => onSelectMode("image")}
+        >
+          <ImageIcon size={17} />
+          <span>Images</span>
         </button>
       </nav>
 

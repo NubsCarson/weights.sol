@@ -35,6 +35,7 @@ const wasmSig = (process.env.WLLAMA_WASM_SIG ?? readConfigConstant(configSource,
 const compatWasmSig = (
   process.env.WLLAMA_COMPAT_WASM_SIG ?? readConfigConstant(configSource, "WLLAMA_COMPAT_WASM_SIG")
 ).trim();
+const ortWasmSig = (process.env.ORT_WASM_SIG ?? readConfigConstant(configSource, "ORT_WASM_SIG")).trim();
 
 console.log("[prepare-pages-export] Building dist/...");
 execFileSync("npm", ["run", "build"], { cwd: rootDir, stdio: "inherit" });
@@ -58,6 +59,15 @@ if (compatWasmSig) {
   if (fs.existsSync(target)) {
     fs.rmSync(target, { force: true });
     omitted.push("wasm/wllama-compat.wasm");
+  }
+}
+
+if (ortWasmSig) {
+  // Strip only the ~27.4 MiB .wasm binary; keep the ~53 KiB same-origin .mjs glue for COOP/COEP workers.
+  const target = path.join(wasmDir, "ort", "ort-wasm-simd-threaded.asyncify.wasm");
+  if (fs.existsSync(target)) {
+    fs.rmSync(target, { force: true });
+    omitted.push("wasm/ort/ort-wasm-simd-threaded.asyncify.wasm");
   }
 }
 

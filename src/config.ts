@@ -1,4 +1,4 @@
-import type { ModelEntry } from "./types.ts";
+import type { ModelEntry, SdxsAssetSpec } from "./types.ts";
 
 export const SITE_DOMAIN = "weights.sol";
 export const FOREVER_MAGNET_URL = "https://forevermagnet.sol.site";
@@ -15,6 +15,69 @@ export const BOARD_PDA = "H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4";
 // so the IQ Git Pages bundle stays ~650 KB without bundling ~27 MiB of WASM.
 export const WLLAMA_WASM_SIG = "2DUNwwwJkkpeX5eGnEegwFEJ2UvUhjrpiNUkJHvFeQv47rUh54otmHoPkvbYcDXLanKMtK2dfhq2xPDG4KAfJjZz";
 export const WLLAMA_COMPAT_WASM_SIG = "3fgwiACQzAGSYoKHY8B4qXWqiGAkUHVUYLGNPdz3PybinJjb4hD331xP3fWB78nitkFX8jh3JRrFgrUVTeh8MH9k";
+
+// Optional mainnet Solana txv1 signature for onnxruntime-web@1.31.1 asyncify WASM binary.
+// When populated, prepare-pages-export omits the ~27.4 MiB .wasm binary from pages-dist/
+// while keeping the tiny ~53 KiB same-origin .mjs glue file for COOP/COEP worker safety.
+export const ORT_WASM_SIG = "";
+export const ORT_ASYNCIFY_WASM_BYTES = 28_747_738;
+
+export const SDXS_IMAGE_MODEL = {
+  id: "sdxs-512-dreamshaper-int8",
+  displayName: "SDXS-512 DreamShaper (INT8)",
+  shortName: "SDXS-512",
+  resolution: 512,
+  steps: 1,
+  totalBytes: 444_195_832,
+  summary: "1-step 512x512 diffusion model (per-channel INT8 weight-only) running locally via WebGPU or WASM.",
+  assets: [
+    {
+      key: "vocab",
+      filename: "vocab.json",
+      label: "CLIP tokenizer vocab",
+      bytes: 1_059_962,
+      sha256: "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349",
+      localPath: "./local-models/sdxs/vocab.json",
+      sourceSig: "",
+    },
+    {
+      key: "merges",
+      filename: "merges.txt",
+      label: "CLIP BPE merges",
+      bytes: 524_619,
+      sha256: "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a",
+      localPath: "./local-models/sdxs/merges.txt",
+      sourceSig: "",
+    },
+    {
+      key: "vaeDecoder",
+      filename: "vae_decoder.onnx",
+      label: "TAESD VAE decoder",
+      bytes: 2_467_568,
+      sha256: "75c5e431703b1d87bcc44f5610b49f6b73594b09857a2263958123afe0be7190",
+      localPath: "./local-models/sdxs/vae_decoder.onnx",
+      sourceSig: "",
+    },
+    {
+      key: "textEncoder",
+      filename: "cm_text_encoder.onnx",
+      label: "CLIP text encoder (INT8)",
+      bytes: 123_618_150,
+      sha256: "61a0e2ce88d383e17cbb9be044a2bf01d5c3c1200095f4824c10ca4e2f1de374",
+      localPath: "./local-models/sdxs/cm_text_encoder.onnx",
+      sourceSig: "",
+    },
+    {
+      key: "unet",
+      filename: "cm_unet.onnx",
+      label: "SDXS UNet (INT8)",
+      bytes: 316_525_533,
+      sha256: "a802eb2183e734ed338077e31ba679e69a54eb1e29bb06752fe5d11fef6df08b",
+      localPath: "./local-models/sdxs/cm_unet.onnx",
+      sourceSig: "",
+    },
+  ] as readonly SdxsAssetSpec[],
+} as const;
 
 export const MOBILE_SAFE_MAX_BYTES = 350 * 1024 * 1024;
 export const DEFAULT_N_CTX = 2048;

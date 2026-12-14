@@ -597,3 +597,45 @@ export function HelpCircleIcon({ size = 18, className = "" }: IconProps) {
     </svg>
   );
 }
+
+export function ImageIcon({ size = 16, className = "" }: IconProps) {
+  return (
+    <svg
+      className={className ? `lucide-icon ${className}` : "lucide-icon"}
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.85"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+      <circle cx="9" cy="9" r="2" />
+      <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+    </svg>
+  );
+}
+
+export function DownloadIcon({ size = 15, className = "" }: IconProps) {
+  return (
+    <svg
+      className={className ? `lucide-icon ${className}` : "lucide-icon"}
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="7 10 12 15 17 10" />
+      <line x1="12" x2="12" y1="15" y2="3" />
+    </svg>
+  );
+}

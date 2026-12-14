@@ -23,6 +23,7 @@
   "dependencies": {
     "@wllama/wllama": "4.0.0",
     "@wllama/wllama-compat": "4.0.0",
+    "onnxruntime-web": "1.31.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

@@ -2,6 +2,7 @@ node_modules/
 dist/
 pages-dist/
 public/wasm/
+local-models/
 packages/*/dist/
 .DS_Store
 *.log
