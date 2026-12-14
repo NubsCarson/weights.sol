@@ -22,6 +22,8 @@ All artifacts are permanently inscribed on Solana mainnet (`txv1`) and streamabl
 | `wllama.wasm` (`@wllama/wllama@4.0.0`) | 10.34 MiB | `sourceSig`: `2DUNwwwJkkpeX5eGnEegwFEJ2UvUhjrpiNUkJHvFeQv47rUh54otmHoPkvbYcDXLanKMtK2dfhq2xPDG4KAfJjZz` |
 | `wllama-compat.wasm` (`@wllama/wllama-compat@4.0.0`) | 17.64 MiB | `sourceSig`: `3fgwiACQzAGSYoKHY8B4qXWqiGAkUHVUYLGNPdz3PybinJjb4hD331xP3fWB78nitkFX8jh3JRrFgrUVTeh8MH9k` |
 | `ort-wasm-simd-threaded.asyncify.wasm` (`onnxruntime-web@1.31.1`) | 27.42 MiB (28,747,738 B) | `sourceSig`: `531JRUxxcrDZgJGanK2WcjHGRG4VDf2UFYj8BNVrgHtUGzj1TfthUzpfDaJ2D6oSZMJoFMP14orWFCEefD5sYnPz`<br>`sha256`: `ca319e9539cd0f1e291cf56074760121eaf39650f5dbf84b6e52c07f4b2944ec` |
+| `ort-wasm-simd-threaded.jspi.wasm` (`onnxruntime-web@1.31.1`) | 17.09 MiB (17,920,659 B) | `sourceSig`: `zs8mH3DpvRqzFnShtBE8iEDES9drB4uuPPQutoXYLQXukbWD3fM2ygNtEFUuMusqv8ZmSuDm7FN7wyhrtCtcyVG`<br>`sha256`: `b89a3efceeb6df2ba29a66fef59f48fd7b7c22a62af54c3cfe05e63863a07fd5` |
+| `ort-wasm-simd-threaded.wasm` (`onnxruntime-web@1.31.1`) | 14.16 MiB (14,848,852 B) | `sourceSig`: `3AU2t5zSoMQKU7y63mb67rvF6L6CEYebJR3axNC84jtH6cV27AuZUiQ1peLqeZDHzhedGJgmefWsFL2mR5cNM5vb`<br>`sha256`: `4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d` |
 
 ### GGUF Open-Weight Chat Models
 
@@ -61,7 +63,15 @@ curl -fL "https://gateway.solanainternet.com/media/3XMJhJnk5r53e33f8is93KPQyFaHx
   -o Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf
 echo "411e0f945a5d57c63f33bcb5bfa4d5c2711d1ce28cb7635201ac0c311a7dfdf0  Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf" | shasum -a 256 -c -
 
-# onnxruntime-web@1.31.1 asyncify WASM runtime (27.42 MiB)
+# onnxruntime-web@1.31.1 WASM runtimes (JSPI, basic WASM, asyncify fallback)
+curl -fL "https://gateway.solanainternet.com/media/zs8mH3DpvRqzFnShtBE8iEDES9drB4uuPPQutoXYLQXukbWD3fM2ygNtEFUuMusqv8ZmSuDm7FN7wyhrtCtcyVG" \
+  -o ort-wasm-simd-threaded.jspi.wasm
+echo "b89a3efceeb6df2ba29a66fef59f48fd7b7c22a62af54c3cfe05e63863a07fd5  ort-wasm-simd-threaded.jspi.wasm" | shasum -a 256 -c -
+
+curl -fL "https://gateway.solanainternet.com/media/3AU2t5zSoMQKU7y63mb67rvF6L6CEYebJR3axNC84jtH6cV27AuZUiQ1peLqeZDHzhedGJgmefWsFL2mR5cNM5vb" \
+  -o ort-wasm-simd-threaded.wasm
+echo "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d  ort-wasm-simd-threaded.wasm" | shasum -a 256 -c -
+
 curl -fL "https://gateway.solanainternet.com/media/531JRUxxcrDZgJGanK2WcjHGRG4VDf2UFYj8BNVrgHtUGzj1TfthUzpfDaJ2D6oSZMJoFMP14orWFCEefD5sYnPz" \
   -o ort-wasm-simd-threaded.asyncify.wasm
 echo "ca319e9539cd0f1e291cf56074760121eaf39650f5dbf84b6e52c07f4b2944ec  ort-wasm-simd-threaded.asyncify.wasm" | shasum -a 256 -c -
@@ -95,8 +105,8 @@ Image Studio includes a lazy-loaded **Inscribe to Profile** flow (`src/iq-inscri
 ## Architecture
 
 - **Static IQ Pages Bundle (`dist/` and `pages-dist/`)**: Pure relative URLs (`base: "./"`), `iqpages.json` (`{"entry":"index.html"}`), and `_site.json` (`{"crossOriginIsolation":"require-corp"}`) enabling opt-in COOP/COEP multi-threaded `@wllama/wllama@4.0.0`, `@wllama/wllama-compat@4.0.0`, and `onnxruntime-web@1.31.1` WASM/WebGPU inference with automatic single-thread fallback.
-- **On-Chain WASM Streaming (`src/config.ts`, `src/wllama-engine.ts`, `src/sdxs-engine.ts`)**: Localhost dev/preview loads local `./wasm/wllama.wasm`, `./wasm/wllama-compat.wasm`, and `./wasm/ort/ort-wasm-simd-threaded.asyncify.wasm`. Production hosts stream all three verified WASM binaries from `<gateway>/media/<sig>` (with automatic fallback gateway) while keeping the tiny ~53 KiB same-origin `./wasm/ort/ort-wasm-simd-threaded.asyncify.mjs` glue file for COOP/COEP workers, keeping the IQ Pages bundle ~1.4 MiB instead of bundling ~55 MiB of WASM.
-- **Image Studio (`src/sdxs-engine.ts`, `src/clip-tokenizer.ts`, `src/components/ImageStudio.tsx`)**: Lazy-loaded 1-step 512x512 SDXS-512 DreamShaper (INT8) pipeline with OPFS + Cache API persistence, optional strict SHA-256 verification, WebGPU (`shader-f16`) acceleration with automatic multi-threaded WASM fallback, and invisible sequential mobile staging (CLIP -> release -> UNet -> release -> VAE) to prevent mobile RAM OOMs.
+- **On-Chain WASM Streaming (`src/config.ts`, `src/wllama-engine.ts`, `src/sdxs-engine.ts`)**: Localhost dev/preview loads local `./wasm/wllama.wasm`, `./wasm/wllama-compat.wasm`, and the three `./wasm/ort/ort-wasm-simd-threaded*.wasm` variants. Production hosts automatically select `jspi` (17.1 MiB, WebGPU + `WebAssembly.Suspending`), `basic` (14.2 MiB, WASM-only), or `asyncify` (27.4 MiB, WebGPU fallback) and stream all verified WASM binaries from `<gateway>/media/<sig>` while keeping only the tiny same-origin `.mjs` glue files in `pages-dist/` for COOP/COEP worker safety.
+- **Image Studio (`src/sdxs-engine.ts`, `src/onnx-stream-split.ts`, `src/sdxs-stage-worker.ts`, `src/clip-tokenizer.ts`, `src/components/ImageStudio.tsx`)**: Lazy-loaded 1-step 512x512 SDXS-512 DreamShaper (INT8) pipeline with OPFS persistence, optional strict SHA-256 verification, WebGPU (`shader-f16`) acceleration with automatic WASM fallback, fast resident desktop sessions, and invisible low-RAM mobile execution (4 MiB HTTP `Range` streaming into Worker OPFS `SyncAccessHandle` with incremental SHA-256, on-the-fly ONNX protobuf external-data splitting + JIT `QCast+QMul` node reordering, and ephemeral per-stage Dedicated Web Workers that terminate after CLIP, UNet, and VAE to release 100% of WASM/GPU memory).
 - **Forever Magnet Sync (`src/forever-magnet.ts`)**: Reads the live Forever Magnet board PDA (`H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4`) via `gateway.solanainternet.com` (fallback `gateway.iqlabs.dev`), strictly filters for `.gguf` chat models (excluding `.onnx` and non-GGUF board entries), streams GGUF weights over HTTP 206 byte ranges (`/media/<sourceSig>`), probes GGUF magic bytes, supports optional strict SHA-256 verification, and deep-links every model to its Forever Magnet archive page (`https://forevermagnet.sol.site/?id=<sig>`).
 - **Local Browser Chat & Voice**: Multi-thread local chat storage (`localStorage`), Thinking mode toggle for reasoning-capable models, text/code file attachments, sandboxed HTML preview, and zero-server Web Speech dictation + voice mode.
 - **ElizaOS Plugin (`packages/plugin-solana-weights/`)**: Standalone TypeScript package (`@weights-sol/plugin-solana-weights`) registering `TEXT_SMALL` and `TEXT_LARGE` model providers with HTTP 206 streaming, fail-closed SHA-256 verification, and local `llama.cpp` / `node-llama-cpp` / Ollama adapters (zero Hugging Face dependency).
@@ -125,7 +135,7 @@ npm run preview
 
 ## Configuration
 
-Edit `src/config.ts` to configure `SITE_DOMAIN`, source links (`ONCHAIN_SOURCE_URL`, `GITHUB_SOURCE_URL`), gateways, `BOARD_PDA`, `VERIFIED_MODELS`, `SDXS_IMAGE_MODEL`, or on-chain WASM signatures (`WLLAMA_WASM_SIG`, `WLLAMA_COMPAT_WASM_SIG`, `ORT_WASM_SIG`).
+Edit `src/config.ts` to configure `SITE_DOMAIN`, source links (`ONCHAIN_SOURCE_URL`, `GITHUB_SOURCE_URL`), gateways, `BOARD_PDA`, `VERIFIED_MODELS`, `SDXS_IMAGE_MODEL`, or on-chain WASM signatures (`WLLAMA_WASM_SIG`, `WLLAMA_COMPAT_WASM_SIG`, `ORT_WASM_SIG`, `ORT_JSPI_WASM_SIG`, `ORT_BASIC_WASM_SIG`).
 
 ## License
 

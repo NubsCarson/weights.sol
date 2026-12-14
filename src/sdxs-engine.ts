@@ -3,13 +3,29 @@ import {
   DEFAULT_GATEWAY,
   FALLBACK_GATEWAY,
   ORT_ASYNCIFY_WASM_BYTES,
+  ORT_ASYNCIFY_WASM_SHA256,
+  ORT_BASIC_WASM_BYTES,
+  ORT_BASIC_WASM_SHA256,
+  ORT_BASIC_WASM_SIG,
+  ORT_JSPI_WASM_BYTES,
+  ORT_JSPI_WASM_SHA256,
+  ORT_JSPI_WASM_SIG,
   ORT_WASM_SIG,
   SDXS_IMAGE_MODEL,
   resolveDefaultThreads,
 } from "./config.ts";
 import { isLoopbackHost, isValidSignature, normalizeBaseUrl } from "./forever-magnet.ts";
 import { computeSha256Hex } from "./gguf-verify.ts";
+import type {
+  OrtWasmVariant,
+  RunStageRequest,
+  SdxsWorkerMessage,
+  SplitAssetMeta,
+  StageAssetRequest,
+} from "./sdxs-stage-worker.ts";
 import type { ImageBackend, SdxsAssetSpec } from "./types.ts";
+
+export type { OrtWasmVariant };
 
 const SDXS_TIMESTEP = 999.0;
 export const SDXS_SIGMA = 14.614646911621094;
@@ -19,11 +35,42 @@ const SDXS_LATENT_CHANNELS = 4;
 const SDXS_LATENT_SIZE = 64;
 const SDXS_LATENT_COUNT = SDXS_LATENT_CHANNELS * SDXS_LATENT_SIZE * SDXS_LATENT_SIZE;
 
-const ORT_MJS_REL_PATH = "./wasm/ort/ort-wasm-simd-threaded.asyncify.mjs";
-const ORT_WASM_REL_PATH = "./wasm/ort/ort-wasm-simd-threaded.asyncify.wasm";
+const ORT_VARIANT_FILES: Readonly<
+  Record<
+    OrtWasmVariant,
+    {
+      readonly mjsRelPath: string;
+      readonly wasmRelPath: string;
+      readonly bytes: number;
+      readonly sha256: string;
+    }
+  >
+> = {
+  jspi: {
+    mjsRelPath: "./wasm/ort/ort-wasm-simd-threaded.jspi.mjs",
+    wasmRelPath: "./wasm/ort/ort-wasm-simd-threaded.jspi.wasm",
+    bytes: ORT_JSPI_WASM_BYTES,
+    sha256: ORT_JSPI_WASM_SHA256,
+  },
+  basic: {
+    mjsRelPath: "./wasm/ort/ort-wasm-simd-threaded.mjs",
+    wasmRelPath: "./wasm/ort/ort-wasm-simd-threaded.wasm",
+    bytes: ORT_BASIC_WASM_BYTES,
+    sha256: ORT_BASIC_WASM_SHA256,
+  },
+  asyncify: {
+    mjsRelPath: "./wasm/ort/ort-wasm-simd-threaded.asyncify.mjs",
+    wasmRelPath: "./wasm/ort/ort-wasm-simd-threaded.asyncify.wasm",
+    bytes: ORT_ASYNCIFY_WASM_BYTES,
+    sha256: ORT_ASYNCIFY_WASM_SHA256,
+  },
+};
+
 const CACHE_NAMESPACE = "weights-sol-sdxs-v1";
 const SYNTHETIC_CACHE_ORIGIN = "https://weights.sol.local-cache/";
 const MOBILE_UA_RE = /Android|iPhone|iPad|iPod|Mobile|webOS|IEMobile|Opera Mini/i;
+const SPLIT_FORMAT_VERSION = 1;
+const WORKER_RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
 
 type OrtWebgpuModule = typeof import("onnxruntime-web/webgpu");
 type OrtSession = import("onnxruntime-web/webgpu").InferenceSession;
@@ -55,38 +102,89 @@ export interface ImageBackendCapability {
   readonly wasmThreads: number;
 }
 
+export interface ResolvedOrtWasmUrls {
+  readonly variant: OrtWasmVariant;
+  readonly mjsUrl: string;
+  readonly wasmUrl: string;
+  readonly isRemoteWasm: boolean;
+  readonly expectedBytes: number;
+  readonly expectedSha256: string;
+  readonly sig: string;
+}
+
 function resolveRelativeUrl(relativePath: string, baseURI?: string): string {
   const base =
     baseURI ?? (typeof document !== "undefined" ? document.baseURI : "http://localhost/");
   return new URL(relativePath, base).href;
 }
 
+export function supportsWasmJspi(): boolean {
+  return (
+    typeof WebAssembly !== "undefined" &&
+    typeof (WebAssembly as unknown as { readonly Suspending?: unknown }).Suspending === "function"
+  );
+}
+
 export function resolveOrtWasmUrls(
   options: {
+    readonly backend?: ImageBackend;
+    readonly hasJspi?: boolean;
+    readonly variant?: OrtWasmVariant;
     readonly gateway?: string;
     readonly hostname?: string;
     readonly baseURI?: string;
     readonly ortWasmSig?: string;
+    readonly ortJspiWasmSig?: string;
+    readonly ortBasicWasmSig?: string;
   } = {},
-): {
-  readonly mjsUrl: string;
-  readonly wasmUrl: string;
-  readonly isRemoteWasm: boolean;
-} {
+): ResolvedOrtWasmUrls {
   const hostname =
     options.hostname ?? (typeof window !== "undefined" ? window.location.hostname : "localhost");
   const loopback = isLoopbackHost(hostname);
   const cleanGateway = normalizeBaseUrl(options.gateway || DEFAULT_GATEWAY);
-  const sig = (options.ortWasmSig ?? ORT_WASM_SIG).trim();
-  const isRemoteWasm = !loopback && isValidSignature(sig);
+  const backend = options.backend ?? "webgpu";
+  const hasJspi = options.hasJspi ?? supportsWasmJspi();
+
+  const sigByVariant: Readonly<Record<OrtWasmVariant, string>> = {
+    jspi: (options.ortJspiWasmSig ?? ORT_JSPI_WASM_SIG).trim(),
+    basic: (options.ortBasicWasmSig ?? ORT_BASIC_WASM_SIG).trim(),
+    asyncify: (options.ortWasmSig ?? ORT_WASM_SIG).trim(),
+  };
+
+  let candidates: readonly OrtWasmVariant[];
+  if (options.variant) {
+    candidates = [options.variant];
+  } else if (backend === "wasm") {
+    candidates = hasJspi ? ["basic", "jspi", "asyncify"] : ["basic", "asyncify"];
+  } else {
+    candidates = hasJspi ? ["jspi", "asyncify"] : ["asyncify"];
+  }
+
+  let chosenVariant: OrtWasmVariant = candidates[0];
+  let isRemoteWasm = false;
+
+  if (!loopback) {
+    const remoteCandidate = candidates.find((candidate) => isValidSignature(sigByVariant[candidate]));
+    if (remoteCandidate) {
+      chosenVariant = remoteCandidate;
+      isRemoteWasm = true;
+    }
+  }
+
+  const meta = ORT_VARIANT_FILES[chosenVariant];
+  const sig = sigByVariant[chosenVariant];
 
   return {
-    // Always keep the small ~53 KiB Emscripten glue same-origin so COOP/COEP workers load cleanly.
-    mjsUrl: resolveRelativeUrl(ORT_MJS_REL_PATH, options.baseURI),
+    variant: chosenVariant,
+    // Always keep the small Emscripten glue same-origin so COOP/COEP workers load cleanly.
+    mjsUrl: resolveRelativeUrl(meta.mjsRelPath, options.baseURI),
     wasmUrl: isRemoteWasm
       ? `${cleanGateway}/media/${encodeURIComponent(sig)}`
-      : resolveRelativeUrl(ORT_WASM_REL_PATH, options.baseURI),
+      : resolveRelativeUrl(meta.wasmRelPath, options.baseURI),
     isRemoteWasm,
+    expectedBytes: meta.bytes,
+    expectedSha256: meta.sha256,
+    sig,
   };
 }
 
@@ -286,6 +384,38 @@ function getCacheFileName(asset: Pick<SdxsAssetSpec, "filename" | "sha256">): st
   return `${prefix}-${safeName}`;
 }
 
+function getSplitAssetNames(asset: Pick<SdxsAssetSpec, "filename" | "sha256">): {
+  readonly jitFilename: string;
+  readonly dataFilename: string;
+  readonly metaFilename: string;
+  readonly legacyRawFilename: string;
+} {
+  const prefix = asset.sha256 ? asset.sha256.slice(0, 16).toLowerCase() : "asset";
+  const baseName = asset.filename.replace(/\.onnx$/i, "").replace(/[^A-Za-z0-9._-]/g, "_");
+  return {
+    jitFilename: `${prefix}-${baseName}.jit.onnx`,
+    dataFilename: `${prefix}-${baseName}.data`,
+    metaFilename: `${prefix}-${baseName}.meta.json`,
+    legacyRawFilename: getCacheFileName(asset),
+  };
+}
+
+function getRemoteOrtCacheFileName(ortUrls: ResolvedOrtWasmUrls): string {
+  return `ort-${ortUrls.variant}-${ortUrls.sig.slice(0, 16)}.wasm`;
+}
+
+function isSplittableLargeAsset(asset: Pick<SdxsAssetSpec, "key">): boolean {
+  return asset.key === "textEncoder" || asset.key === "unet";
+}
+
+function canUseWorkerOpfsStaging(): boolean {
+  return (
+    typeof Worker === "function" &&
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.storage?.getDirectory)
+  );
+}
+
 async function openOpfsCacheDir(): Promise<FileSystemDirectoryHandle | null> {
   if (typeof navigator === "undefined" || !navigator.storage?.getDirectory) {
     return null;
@@ -295,6 +425,30 @@ async function openOpfsCacheDir(): Promise<FileSystemDirectoryHandle | null> {
     return await root.getDirectoryHandle(CACHE_NAMESPACE, { create: true });
   } catch {
     return null;
+  }
+}
+
+async function hasCachedSplitAsset(
+  opfsDir: FileSystemDirectoryHandle,
+  asset: Pick<SdxsAssetSpec, "filename" | "sha256" | "bytes">,
+): Promise<boolean> {
+  const names = getSplitAssetNames(asset);
+  try {
+    const metaFile = await (await opfsDir.getFileHandle(names.metaFilename)).getFile();
+    const meta = JSON.parse(await metaFile.text()) as Partial<SplitAssetMeta>;
+    if (
+      meta.formatVersion !== SPLIT_FORMAT_VERSION ||
+      meta.sourceBytes !== asset.bytes ||
+      meta.sourceSha256?.toLowerCase() !== asset.sha256.toLowerCase() ||
+      meta.dataFilename !== names.dataFilename
+    ) {
+      return false;
+    }
+    const jitFile = await (await opfsDir.getFileHandle(names.jitFilename)).getFile();
+    const dataFile = await (await opfsDir.getFileHandle(names.dataFilename)).getFile();
+    return jitFile.size === meta.jitBytes && dataFile.size === meta.dataBytes && jitFile.size > 0;
+  } catch {
+    return false;
   }
 }
 
@@ -411,7 +565,13 @@ async function hasCachedAssetBytes(cacheName: string, expectedBytes: number): Pr
 }
 
 export async function checkSdxsCacheStatus(): Promise<boolean> {
+  const lowMem = shouldUseLowMemoryStaging();
+  const opfsDir = lowMem ? await openOpfsCacheDir() : null;
   for (const asset of SDXS_IMAGE_MODEL.assets) {
+    if (lowMem && opfsDir && isSplittableLargeAsset(asset)) {
+      const hasSplit = await hasCachedSplitAsset(opfsDir, asset);
+      if (hasSplit) continue;
+    }
     if (!(await hasCachedAssetBytes(getCacheFileName(asset), asset.bytes))) {
       return false;
     }
@@ -527,8 +687,163 @@ function disposeTensorSafe(tensor: { dispose?: () => void } | null | undefined):
   }
 }
 
+async function importOrtModuleForVariant(variant: OrtWasmVariant): Promise<OrtWebgpuModule> {
+  if (variant === "jspi") {
+    return (await import("onnxruntime-web/jspi")) as unknown as OrtWebgpuModule;
+  }
+  if (variant === "basic") {
+    return (await import("onnxruntime-web/wasm")) as unknown as OrtWebgpuModule;
+  }
+  return await import("onnxruntime-web/webgpu");
+}
+
+function createStageWorker(): Worker {
+  return new Worker(new URL("./sdxs-stage-worker.ts", import.meta.url), { type: "module" });
+}
+
+function runEphemeralStageAssetWorker(
+  req: StageAssetRequest,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly onProgress?: (phase: "downloading" | "verifying", loaded: number, total: number) => void;
+  },
+): Promise<{ readonly fromCache: boolean; readonly bytes: number }> {
+  return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(options.signal.reason ?? new DOMException("Aborted", "AbortError"));
+      return;
+    }
+
+    const worker = createStageWorker();
+    let settled = false;
+
+    const cleanup = () => {
+      if (options.signal) {
+        options.signal.removeEventListener("abort", onAbort);
+      }
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      worker.terminate();
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(options.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+
+    if (options.signal) {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    worker.onmessage = (event: MessageEvent<SdxsWorkerMessage>) => {
+      const msg = event.data;
+      if (msg.type === "progress") {
+        options.onProgress?.(msg.phase, msg.loaded, msg.total);
+        return;
+      }
+      if (msg.type === "stage-asset-done") {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (msg.ok) {
+          resolve({ fromCache: msg.fromCache, bytes: msg.bytes });
+        } else {
+          reject(new Error(msg.error));
+        }
+      }
+    };
+
+    worker.onerror = (event: ErrorEvent) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(event.message || "SDXS staging worker failed."));
+    };
+
+    worker.onmessageerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("SDXS staging worker message serialization failed."));
+    };
+
+    worker.postMessage(req);
+  });
+}
+
+function runEphemeralInferenceWorker(
+  req: RunStageRequest,
+  transferables: Transferable[],
+  signal?: AbortSignal,
+): Promise<{ readonly dims: readonly number[]; readonly data: Float32Array }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      return;
+    }
+
+    const worker = createStageWorker();
+    let settled = false;
+
+    const cleanup = () => {
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      worker.terminate();
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    worker.onmessage = (event: MessageEvent<SdxsWorkerMessage>) => {
+      const msg = event.data;
+      if (msg.type === "run-stage-done") {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (msg.ok) {
+          resolve({ dims: msg.dims, data: new Float32Array(msg.buffer) });
+        } else {
+          reject(new Error(msg.error));
+        }
+      }
+    };
+
+    worker.onerror = (event: ErrorEvent) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(event.message || `SDXS ${req.stage} worker failed.`));
+    };
+
+    worker.onmessageerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(`SDXS ${req.stage} worker message serialization failed.`));
+    };
+
+    worker.postMessage(req, transferables);
+  });
+}
+
 export class SdxsImageEngine {
   private ort: OrtWebgpuModule | null = null;
+  private ortVariantLoaded: OrtWasmVariant | null = null;
   private ortConfigured = false;
   private tokenizer: ClipTokenizer | null = null;
   private textEncoder: OrtSession | null = null;
@@ -536,17 +851,21 @@ export class SdxsImageEngine {
   private vaeDecoder: OrtSession | null = null;
   private activeBackend: ImageBackend | null = null;
   private lowMemoryMode = false;
+  private workerStagedMode = false;
   private stagedReady = false;
   private readonly verifiedCacheKeys = new Set<string>();
 
   public isLoaded(): boolean {
-    if (!this.tokenizer || !this.vaeDecoder || !this.activeBackend) {
+    if (!this.tokenizer || !this.activeBackend) {
       return false;
     }
     if (this.lowMemoryMode) {
-      return this.stagedReady;
+      if (this.workerStagedMode) {
+        return this.stagedReady;
+      }
+      return Boolean(this.vaeDecoder && this.stagedReady);
     }
-    return Boolean(this.textEncoder && this.unet);
+    return Boolean(this.vaeDecoder && this.textEncoder && this.unet);
   }
 
   public async unload(): Promise<void> {
@@ -556,6 +875,7 @@ export class SdxsImageEngine {
     this.vaeDecoder = null;
     this.activeBackend = null;
     this.stagedReady = false;
+    this.workerStagedMode = false;
     for (const session of sessions) {
       if (session) {
         await session.release().catch(() => {});
@@ -574,31 +894,49 @@ export class SdxsImageEngine {
   }
 
   private async ensureOrt(options: {
+    readonly backend: ImageBackend;
     readonly primaryGateway: string;
     readonly fallbackGateway: string;
     readonly wasmThreads: number;
+    readonly strictSha256?: boolean;
     readonly signal?: AbortSignal;
     readonly onProgress?: (event: ImageLoadProgress) => void;
   }): Promise<OrtWebgpuModule> {
-    if (!this.ort) {
-      this.ort = await import("onnxruntime-web/webgpu");
+    const ortUrls = resolveOrtWasmUrls({
+      backend: options.backend,
+      gateway: options.primaryGateway,
+    });
+
+    if (!this.ort || (this.ortVariantLoaded && this.ortVariantLoaded !== ortUrls.variant && !this.ortConfigured)) {
+      this.ort = await importOrtModuleForVariant(ortUrls.variant);
+      this.ortVariantLoaded = ortUrls.variant;
     }
     const ort = this.ort;
     if (this.ortConfigured) {
       return ort;
     }
 
-    const ortUrls = resolveOrtWasmUrls({ gateway: options.primaryGateway });
     ort.env.wasm.simd = true;
     ort.env.wasm.numThreads = options.wasmThreads;
     ort.env.logLevel = "error";
 
     if (ortUrls.isRemoteWasm) {
-      const wasmCacheKey = `ort-asyncify-${ORT_WASM_SIG.slice(0, 16)}.wasm`;
-      let wasmBytes = await readCachedAssetBytes(wasmCacheKey, ORT_ASYNCIFY_WASM_BYTES);
+      const wasmCacheKey = getRemoteOrtCacheFileName(ortUrls);
+      let wasmBytes = await readCachedAssetBytes(wasmCacheKey, ortUrls.expectedBytes);
+      if (wasmBytes && options.strictSha256 && ortUrls.expectedSha256 && !this.verifiedCacheKeys.has(wasmCacheKey)) {
+        const actualHash = await computeSha256Hex(wasmBytes.buffer);
+        if (actualHash === ortUrls.expectedSha256.toLowerCase()) {
+          this.verifiedCacheKeys.add(wasmCacheKey);
+        } else {
+          wasmBytes = null;
+        }
+      }
       if (!wasmBytes) {
         const candidates = [ortUrls.wasmUrl];
-        const fallbackUrl = resolveOrtWasmUrls({ gateway: options.fallbackGateway }).wasmUrl;
+        const fallbackUrl = resolveOrtWasmUrls({
+          variant: ortUrls.variant,
+          gateway: options.fallbackGateway,
+        }).wasmUrl;
         if (fallbackUrl !== ortUrls.wasmUrl) {
           candidates.push(fallbackUrl);
         }
@@ -607,18 +945,27 @@ export class SdxsImageEngine {
           try {
             wasmBytes = await fetchStreamedBytes(
               candidate,
-              ORT_ASYNCIFY_WASM_BYTES,
+              ortUrls.expectedBytes,
               (loaded) => {
                 options.onProgress?.({
                   phase: "downloading",
                   loaded,
-                  total: ORT_ASYNCIFY_WASM_BYTES,
+                  total: ortUrls.expectedBytes,
                   message: "Downloading ONNX WebAssembly runtime...",
                   fromCache: false,
                 });
               },
               options.signal,
             );
+            if (options.strictSha256 && ortUrls.expectedSha256) {
+              const actualHash = await computeSha256Hex(wasmBytes.buffer);
+              if (actualHash !== ortUrls.expectedSha256.toLowerCase()) {
+                throw new Error(
+                  `SHA-256 mismatch for ONNX runtime: expected ${ortUrls.expectedSha256.slice(0, 12)}..., got ${actualHash.slice(0, 12)}...`,
+                );
+              }
+              this.verifiedCacheKeys.add(wasmCacheKey);
+            }
             await writeCachedAssetBytes(wasmCacheKey, wasmBytes);
             break;
           } catch (error) {
@@ -643,6 +990,168 @@ export class SdxsImageEngine {
 
     this.ortConfigured = true;
     return ort;
+  }
+
+  private async ensureWorkerOrtWasmStaged(
+    backend: ImageBackend,
+    options: SdxsLoadOptions,
+  ): Promise<{ readonly ortUrls: ResolvedOrtWasmUrls; readonly wasmOpfsFileName?: string }> {
+    const ortUrls = resolveOrtWasmUrls({
+      backend,
+      gateway: options.primaryGateway,
+    });
+    if (!ortUrls.isRemoteWasm) {
+      return { ortUrls };
+    }
+
+    const wasmOpfsFileName = getRemoteOrtCacheFileName(ortUrls);
+    const urls = [ortUrls.wasmUrl];
+    const fallbackUrl = resolveOrtWasmUrls({
+      variant: ortUrls.variant,
+      gateway: options.fallbackGateway,
+    }).wasmUrl;
+    if (fallbackUrl !== ortUrls.wasmUrl) {
+      urls.push(fallbackUrl);
+    }
+
+    await runEphemeralStageAssetWorker(
+      {
+        type: "stage-asset",
+        urls,
+        expectedBytes: ortUrls.expectedBytes,
+        expectedSha256: ortUrls.expectedSha256,
+        strictSha256: options.strictSha256 && !this.verifiedCacheKeys.has(wasmOpfsFileName),
+        opfsDirName: CACHE_NAMESPACE,
+        targetFilename: wasmOpfsFileName,
+        splitOnnx: false,
+        chunkSizeBytes: WORKER_RANGE_CHUNK_BYTES,
+      },
+      {
+        signal: options.signal,
+        onProgress: (phase, loaded, total) => {
+          options.onProgress?.({
+            phase,
+            loaded,
+            total,
+            message:
+              phase === "verifying"
+                ? "Verifying ONNX WebAssembly runtime..."
+                : "Downloading ONNX WebAssembly runtime...",
+            fromCache: false,
+          });
+        },
+      },
+    );
+    if (options.strictSha256 && ortUrls.expectedSha256) {
+      this.verifiedCacheKeys.add(wasmOpfsFileName);
+    }
+    return { ortUrls, wasmOpfsFileName };
+  }
+
+  private async stageAllAssetsInWorker(
+    backend: ImageBackend,
+    options: SdxsLoadOptions,
+  ): Promise<{ readonly allFromCache: boolean }> {
+    await this.ensureWorkerOrtWasmStaged(backend, options);
+
+    const assets = SDXS_IMAGE_MODEL.assets;
+    const totalBytes = SDXS_IMAGE_MODEL.totalBytes;
+    let completedBytes = 0;
+    let allFromCache = true;
+
+    for (let i = 0; i < assets.length; i += 1) {
+      const asset = assets[i];
+      if (options.signal?.aborted) {
+        throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
+
+      const urls = resolveSdxsAssetUrls(asset, {
+        primaryGateway: options.primaryGateway,
+        fallbackGateway: options.fallbackGateway,
+        preferLocal: options.preferLocal,
+      });
+      if (urls.length === 0) {
+        throw new Error(`No downloadable source configured for ${asset.filename}.`);
+      }
+
+      const splitOnnx = isSplittableLargeAsset(asset);
+      const splitNames = splitOnnx ? getSplitAssetNames(asset) : null;
+      const cacheKey = getCacheFileName(asset);
+      const needsStrict = options.strictSha256 && !this.verifiedCacheKeys.has(cacheKey);
+
+      const staged = await runEphemeralStageAssetWorker(
+        {
+          type: "stage-asset",
+          urls,
+          expectedBytes: asset.bytes,
+          expectedSha256: asset.sha256,
+          strictSha256: needsStrict,
+          opfsDirName: CACHE_NAMESPACE,
+          targetFilename: cacheKey,
+          splitOnnx,
+          jitFilename: splitNames?.jitFilename,
+          dataFilename: splitNames?.dataFilename,
+          metaFilename: splitNames?.metaFilename,
+          legacyRawFilename: splitNames?.legacyRawFilename,
+          chunkSizeBytes: WORKER_RANGE_CHUNK_BYTES,
+        },
+        {
+          signal: options.signal,
+          onProgress: (phase, loaded) => {
+            options.onProgress?.({
+              phase,
+              loaded: completedBytes + loaded,
+              total: totalBytes,
+              message:
+                phase === "verifying"
+                  ? `Verifying SHA-256 for ${asset.filename}...`
+                  : `Downloading ${asset.filename} (${i + 1}/${assets.length})...`,
+              fromCache: false,
+            });
+          },
+        },
+      );
+
+      if (options.strictSha256 && asset.sha256) {
+        this.verifiedCacheKeys.add(cacheKey);
+      }
+      if (!staged.fromCache) {
+        allFromCache = false;
+      }
+      completedBytes += staged.bytes;
+      if (staged.fromCache) {
+        options.onProgress?.({
+          phase: "downloading",
+          loaded: completedBytes,
+          total: totalBytes,
+          message: `Loaded ${asset.filename} from local cache (${i + 1}/${assets.length})`,
+          fromCache: true,
+        });
+      }
+    }
+
+    if (!this.tokenizer) {
+      const opfsDir = await openOpfsCacheDir();
+      if (!opfsDir) {
+        throw new Error("OPFS cache directory is unavailable after staging.");
+      }
+      const vocabAsset = assets.find((a) => a.key === "vocab");
+      const mergesAsset = assets.find((a) => a.key === "merges");
+      if (!vocabAsset || !mergesAsset) {
+        throw new Error("Missing CLIP tokenizer asset definitions.");
+      }
+      const vocabFile = await (await opfsDir.getFileHandle(getCacheFileName(vocabAsset))).getFile();
+      const mergesFile = await (
+        await opfsDir.getFileHandle(getCacheFileName(mergesAsset))
+      ).getFile();
+      const vocabJson = JSON.parse(await vocabFile.text()) as Record<string, number>;
+      const mergesText = await mergesFile.text();
+      this.tokenizer = new ClipTokenizer(vocabJson, mergesText);
+    }
+
+    this.stagedReady = true;
+    this.workerStagedMode = true;
+    return { allFromCache };
   }
 
   private async fetchOrReadAsset(options: {
@@ -799,7 +1308,7 @@ export class SdxsImageEngine {
         continue;
       }
 
-      // In mobile low-RAM mode, stage large models (textEncoder 124 MB, unet 317 MB) on disk/cache
+      // In mobile low-RAM mode fallback (when Workers are unavailable), stage large models on disk
       // instead of holding all 3 ONNX sessions in RAM simultaneously.
       const deferSession =
         this.lowMemoryMode && (asset.key === "textEncoder" || asset.key === "unet");
@@ -900,10 +1409,36 @@ export class SdxsImageEngine {
       throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
     }
 
+    // Mobile / low-RAM path: range-chunked OPFS SyncAccessHandle staging + on-the-fly ONNX
+    // protobuf external-data splitting & JIT reorder inside ephemeral Workers (0 ORT heap in main thread!).
+    if (this.lowMemoryMode && canUseWorkerOpfsStaging()) {
+      await this.unload();
+      const backend = capability.preferred;
+      const { allFromCache } = await this.stageAllAssetsInWorker(backend, options);
+      if (options.signal?.aborted) {
+        await this.unload();
+        throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
+      this.activeBackend = backend;
+      options.onProgress?.({
+        phase: "ready",
+        loaded: SDXS_IMAGE_MODEL.totalBytes,
+        total: SDXS_IMAGE_MODEL.totalBytes,
+        message: allFromCache
+          ? `SDXS-512 ready from cache (${backend === "webgpu" ? "WebGPU" : "WASM CPU"}).`
+          : `SDXS-512 ready (${backend === "webgpu" ? "WebGPU" : "WASM CPU"}).`,
+        fromCache: allFromCache,
+        backend,
+      });
+      return { backend, fromCache: allFromCache };
+    }
+
     const ort = await this.ensureOrt({
+      backend: capability.preferred,
       primaryGateway: options.primaryGateway,
       fallbackGateway: options.fallbackGateway,
       wasmThreads: capability.wasmThreads,
+      strictSha256: options.strictSha256,
       signal: options.signal,
       onProgress: options.onProgress,
     });
@@ -960,6 +1495,20 @@ export class SdxsImageEngine {
       await this.load(options);
     }
 
+    if (this.lowMemoryMode && this.workerStagedMode) {
+      const initialBackend = this.activeBackend ?? "wasm";
+      try {
+        return await this.runWorkerInference(initialBackend, options);
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        if (initialBackend === "webgpu") {
+          this.activeBackend = "wasm";
+          return await this.runWorkerInference("wasm", options);
+        }
+        throw error;
+      }
+    }
+
     try {
       return await this.runInference(options);
     } catch (error) {
@@ -973,6 +1522,152 @@ export class SdxsImageEngine {
       }
       throw error;
     }
+  }
+
+  private async runWorkerInference(
+    backend: ImageBackend,
+    options: SdxsLoadOptions & {
+      readonly prompt: string;
+      readonly seed: number;
+    },
+  ): Promise<{
+    readonly blob: Blob;
+    readonly prompt: string;
+    readonly seed: number;
+    readonly backend: ImageBackend;
+    readonly elapsedMs: number;
+  }> {
+    if (!this.tokenizer) {
+      throw new Error("SDXS-512 tokenizer is not loaded.");
+    }
+
+    const { ortUrls, wasmOpfsFileName } = await this.ensureWorkerOrtWasmStaged(backend, options);
+
+    const textAsset = SDXS_IMAGE_MODEL.assets.find((item) => item.key === "textEncoder");
+    const unetAsset = SDXS_IMAGE_MODEL.assets.find((item) => item.key === "unet");
+    const vaeAsset = SDXS_IMAGE_MODEL.assets.find((item) => item.key === "vaeDecoder");
+    if (!textAsset || !unetAsset || !vaeAsset) {
+      throw new Error("Missing SDXS-512 model asset definitions.");
+    }
+
+    const textSplit = getSplitAssetNames(textAsset);
+    const unetSplit = getSplitAssetNames(unetAsset);
+    const vaeCacheName = getCacheFileName(vaeAsset);
+
+    const startedAt = performance.now();
+    const inputIds = this.tokenizer.encode(options.prompt);
+    const initialNoise = generateGaussianLatents(SDXS_LATENT_COUNT, options.seed, SDXS_SIGMA);
+    const scaledSample = new Float32Array(SDXS_LATENT_COUNT);
+    for (let i = 0; i < SDXS_LATENT_COUNT; i += 1) {
+      scaledSample[i] = initialNoise[i] * SDXS_INV_SQRT_SIGMA2_P1;
+    }
+
+    // Stage 1: Ephemeral CLIP Worker (terminates immediately after returning ~236 KB embeddings)
+    const clipIdsBuf = inputIds.slice().buffer;
+    const clipOut = await runEphemeralInferenceWorker(
+      {
+        type: "run-stage",
+        stage: "clip",
+        backend,
+        ortVariant: ortUrls.variant,
+        mjsUrl: ortUrls.mjsUrl,
+        wasmUrl: wasmOpfsFileName ? undefined : ortUrls.wasmUrl,
+        wasmOpfsFileName,
+        opfsDirName: CACHE_NAMESPACE,
+        modelOpfsName: textSplit.jitFilename,
+        extDataPath: textSplit.dataFilename,
+        extDataOpfsName: textSplit.dataFilename,
+        graphOpt: "disabled",
+        feeds: {
+          input_ids: { type: "int64", buffer: clipIdsBuf, dims: [1, 77] },
+        },
+      },
+      [clipIdsBuf],
+      options.signal,
+    );
+
+    if (options.signal?.aborted) {
+      throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
+
+    // Stage 2: Ephemeral UNet Worker (terminates immediately after returning 64 KB predicted eps)
+    const sampleBuf = scaledSample.slice().buffer;
+    const timestepBuf = new Float32Array([SDXS_TIMESTEP]).buffer;
+    const hiddenBuf = clipOut.data.slice().buffer;
+    const unetOut = await runEphemeralInferenceWorker(
+      {
+        type: "run-stage",
+        stage: "unet",
+        backend,
+        ortVariant: ortUrls.variant,
+        mjsUrl: ortUrls.mjsUrl,
+        wasmUrl: wasmOpfsFileName ? undefined : ortUrls.wasmUrl,
+        wasmOpfsFileName,
+        opfsDirName: CACHE_NAMESPACE,
+        modelOpfsName: unetSplit.jitFilename,
+        extDataPath: unetSplit.dataFilename,
+        extDataOpfsName: unetSplit.dataFilename,
+        graphOpt: "disabled",
+        feeds: {
+          sample: {
+            type: "float32",
+            buffer: sampleBuf,
+            dims: [1, SDXS_LATENT_CHANNELS, SDXS_LATENT_SIZE, SDXS_LATENT_SIZE],
+          },
+          timestep: { type: "float32", buffer: timestepBuf, dims: [1] },
+          encoder_hidden_states: {
+            type: "float32",
+            buffer: hiddenBuf,
+            dims: [...clipOut.dims],
+          },
+        },
+      },
+      [sampleBuf, timestepBuf, hiddenBuf],
+      options.signal,
+    );
+
+    if (options.signal?.aborted) {
+      throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
+
+    const x0 = computeSdxsEulerStep(initialNoise, unetOut.data, SDXS_SIGMA);
+
+    // Stage 3: Ephemeral VAE Worker (keeps main thread at 0 MB WebAssembly/WebGPU footprint)
+    const latentBuf = x0.slice().buffer;
+    const vaeOut = await runEphemeralInferenceWorker(
+      {
+        type: "run-stage",
+        stage: "vae",
+        backend,
+        ortVariant: ortUrls.variant,
+        mjsUrl: ortUrls.mjsUrl,
+        wasmUrl: wasmOpfsFileName ? undefined : ortUrls.wasmUrl,
+        wasmOpfsFileName,
+        opfsDirName: CACHE_NAMESPACE,
+        modelOpfsName: vaeCacheName,
+        graphOpt: "all",
+        feeds: {
+          latent: {
+            type: "float32",
+            buffer: latentBuf,
+            dims: [1, SDXS_LATENT_CHANNELS, SDXS_LATENT_SIZE, SDXS_LATENT_SIZE],
+          },
+        },
+      },
+      [latentBuf],
+      options.signal,
+    );
+
+    const rgba = nchwFloatToRgba(vaeOut.data, SDXS_IMAGE_SIZE, SDXS_IMAGE_SIZE);
+    const blob = await rgbaToPngBlob(rgba, SDXS_IMAGE_SIZE, SDXS_IMAGE_SIZE);
+
+    return {
+      blob,
+      prompt: options.prompt,
+      seed: options.seed,
+      backend,
+      elapsedMs: Math.max(1, Math.round(performance.now() - startedAt)),
+    };
   }
 
   private async runTextAndUnetDesktop(

@@ -14,6 +14,9 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ["onnxruntime-web"],
   },
+  worker: {
+    format: "es",
+  },
   build: {
     outDir: "dist",
     assetsDir: "assets",

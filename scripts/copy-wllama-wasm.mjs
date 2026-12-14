@@ -35,6 +35,46 @@ const files = [
     ),
     dst: path.join(outDir, "ort", "ort-wasm-simd-threaded.asyncify.wasm"),
   },
+  {
+    src: path.join(
+      rootDir,
+      "node_modules",
+      "onnxruntime-web",
+      "dist",
+      "ort-wasm-simd-threaded.jspi.mjs",
+    ),
+    dst: path.join(outDir, "ort", "ort-wasm-simd-threaded.jspi.mjs"),
+  },
+  {
+    src: path.join(
+      rootDir,
+      "node_modules",
+      "onnxruntime-web",
+      "dist",
+      "ort-wasm-simd-threaded.jspi.wasm",
+    ),
+    dst: path.join(outDir, "ort", "ort-wasm-simd-threaded.jspi.wasm"),
+  },
+  {
+    src: path.join(
+      rootDir,
+      "node_modules",
+      "onnxruntime-web",
+      "dist",
+      "ort-wasm-simd-threaded.mjs",
+    ),
+    dst: path.join(outDir, "ort", "ort-wasm-simd-threaded.mjs"),
+  },
+  {
+    src: path.join(
+      rootDir,
+      "node_modules",
+      "onnxruntime-web",
+      "dist",
+      "ort-wasm-simd-threaded.wasm",
+    ),
+    dst: path.join(outDir, "ort", "ort-wasm-simd-threaded.wasm"),
+  },
 ];
 
 for (const { src, dst } of files) {

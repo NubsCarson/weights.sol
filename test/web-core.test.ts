@@ -21,6 +21,11 @@ import {
 import {
   DEFAULT_MAX_TOKENS_THINKING,
   DEFAULT_REASONING_BUDGET_TOKENS,
+  ORT_ASYNCIFY_WASM_BYTES,
+  ORT_BASIC_WASM_BYTES,
+  ORT_BASIC_WASM_SIG,
+  ORT_JSPI_WASM_BYTES,
+  ORT_JSPI_WASM_SIG,
   ORT_WASM_SIG,
   SDXS_IMAGE_MODEL,
   VERIFIED_MODELS,
@@ -53,6 +58,11 @@ import {
   quoteInscription,
 } from "../src/iq-inscribe.ts";
 import { parseMarkdownBlocks, tokenizeInlineMarkdown } from "../src/markdown.ts";
+import {
+  IncrementalSha256,
+  OnnxStreamSplitter,
+  encodeProtobufVarint,
+} from "../src/onnx-stream-split.ts";
 import { buildCurlLlamaSnippet } from "../src/snippets.ts";
 import { DEFAULT_SETTINGS, normalizeSettings, sanitizeHttpUrl } from "../src/settings.ts";
 import {
@@ -523,39 +533,362 @@ describe("weights.sol core logic", () => {
     expect(Number(longIds[76])).toBe(CLIP_EOS_TOKEN_ID);
   });
 
-  it("resolves ORT asyncify runtime URLs with same-origin .mjs glue and on-chain .wasm override", () => {
-    const loopback = resolveOrtWasmUrls({
+  it("resolves multi-variant ORT WASM runtime URLs (jspi, basic, asyncify) on loopback and remote hosts", () => {
+    expect(isValidSignature(ORT_WASM_SIG)).toBe(true);
+    expect(isValidSignature(ORT_JSPI_WASM_SIG)).toBe(true);
+    expect(isValidSignature(ORT_BASIC_WASM_SIG)).toBe(true);
+
+    // WebGPU + JSPI -> jspi (17 MB) on loopback and remote
+    const localJspi = resolveOrtWasmUrls({
+      backend: "webgpu",
+      hasJspi: true,
       gateway: "https://gateway.solanainternet.com",
       hostname: "127.0.0.1",
       baseURI: "http://127.0.0.1:4173/",
-      ortWasmSig: SAMPLE_SIG,
+      ortJspiWasmSig: SAMPLE_SIG,
+      ortWasmSig: SAMPLE_SOURCE_SIG,
     });
-    expect(loopback.isRemoteWasm).toBe(false);
-    expect(loopback.mjsUrl).toBe("http://127.0.0.1:4173/wasm/ort/ort-wasm-simd-threaded.asyncify.mjs");
-    expect(loopback.wasmUrl).toBe("http://127.0.0.1:4173/wasm/ort/ort-wasm-simd-threaded.asyncify.wasm");
+    expect(localJspi.variant).toBe("jspi");
+    expect(localJspi.isRemoteWasm).toBe(false);
+    expect(localJspi.expectedBytes).toBe(ORT_JSPI_WASM_BYTES);
+    expect(localJspi.mjsUrl).toBe("http://127.0.0.1:4173/wasm/ort/ort-wasm-simd-threaded.jspi.mjs");
+    expect(localJspi.wasmUrl).toBe("http://127.0.0.1:4173/wasm/ort/ort-wasm-simd-threaded.jspi.wasm");
 
-    const prodWithSig = resolveOrtWasmUrls({
+    const prodJspi = resolveOrtWasmUrls({
+      backend: "webgpu",
+      hasJspi: true,
+      gateway: "https://gateway.solanainternet.com/",
+      hostname: "weights.sol.site",
+      baseURI: "https://weights.sol.site/",
+      ortJspiWasmSig: SAMPLE_SIG,
+      ortWasmSig: SAMPLE_SOURCE_SIG,
+    });
+    expect(prodJspi.variant).toBe("jspi");
+    expect(prodJspi.isRemoteWasm).toBe(true);
+    expect(prodJspi.mjsUrl).toBe("https://weights.sol.site/wasm/ort/ort-wasm-simd-threaded.jspi.mjs");
+    expect(prodJspi.wasmUrl).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SIG}`);
+
+    // WebGPU without JSPI -> asyncify (27 MB)
+    const prodAsyncify = resolveOrtWasmUrls({
+      backend: "webgpu",
+      hasJspi: false,
       gateway: "https://gateway.solanainternet.com/",
       hostname: "weights.sol.site",
       baseURI: "https://weights.sol.site/",
       ortWasmSig: SAMPLE_SIG,
     });
-    expect(prodWithSig.isRemoteWasm).toBe(true);
-    expect(prodWithSig.mjsUrl).toBe(
+    expect(prodAsyncify.variant).toBe("asyncify");
+    expect(prodAsyncify.isRemoteWasm).toBe(true);
+    expect(prodAsyncify.expectedBytes).toBe(ORT_ASYNCIFY_WASM_BYTES);
+    expect(prodAsyncify.mjsUrl).toBe(
       "https://weights.sol.site/wasm/ort/ort-wasm-simd-threaded.asyncify.mjs",
     );
-    expect(prodWithSig.wasmUrl).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SIG}`);
+    expect(prodAsyncify.wasmUrl).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SIG}`);
 
-    const prodEmptySig = resolveOrtWasmUrls({
+    // WASM-only backend -> basic (14 MB)
+    const prodBasic = resolveOrtWasmUrls({
+      backend: "wasm",
+      hasJspi: true,
+      gateway: "https://gateway.solanainternet.com",
+      hostname: "weights.sol.site",
+      baseURI: "https://weights.sol.site/",
+      ortBasicWasmSig: SAMPLE_SOURCE_SIG,
+      ortJspiWasmSig: SAMPLE_SIG,
+    });
+    expect(prodBasic.variant).toBe("basic");
+    expect(prodBasic.isRemoteWasm).toBe(true);
+    expect(prodBasic.expectedBytes).toBe(ORT_BASIC_WASM_BYTES);
+    expect(prodBasic.mjsUrl).toBe("https://weights.sol.site/wasm/ort/ort-wasm-simd-threaded.mjs");
+    expect(prodBasic.wasmUrl).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`);
+
+    // Non-loopback graceful fallback when preferred sig is empty
+    const prodJspiMissingSig = resolveOrtWasmUrls({
+      backend: "webgpu",
+      hasJspi: true,
+      gateway: "https://gateway.solanainternet.com",
+      hostname: "weights.sol.site",
+      baseURI: "https://weights.sol.site/",
+      ortJspiWasmSig: "",
+      ortWasmSig: SAMPLE_SIG,
+    });
+    expect(prodJspiMissingSig.variant).toBe("asyncify");
+    expect(prodJspiMissingSig.isRemoteWasm).toBe(true);
+    expect(prodJspiMissingSig.wasmUrl).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SIG}`);
+
+    const prodBasicMissingSig = resolveOrtWasmUrls({
+      backend: "wasm",
+      hasJspi: false,
+      gateway: "https://gateway.solanainternet.com",
+      hostname: "weights.sol.site",
+      baseURI: "https://weights.sol.site/",
+      ortBasicWasmSig: "",
+      ortJspiWasmSig: "",
+      ortWasmSig: SAMPLE_SIG,
+    });
+    expect(prodBasicMissingSig.variant).toBe("asyncify");
+    expect(prodBasicMissingSig.isRemoteWasm).toBe(true);
+
+    // Non-loopback falls back to same-origin local URL when all sigs are empty
+    const prodAllEmpty = resolveOrtWasmUrls({
+      backend: "webgpu",
+      hasJspi: false,
       gateway: "https://gateway.solanainternet.com",
       hostname: "weights.sol.site",
       baseURI: "https://weights.sol.site/",
       ortWasmSig: "",
+      ortJspiWasmSig: "",
+      ortBasicWasmSig: "",
     });
-    expect(prodEmptySig.isRemoteWasm).toBe(false);
-    expect(prodEmptySig.wasmUrl).toBe(
+    expect(prodAllEmpty.variant).toBe("asyncify");
+    expect(prodAllEmpty.isRemoteWasm).toBe(false);
+    expect(prodAllEmpty.wasmUrl).toBe(
       "https://weights.sol.site/wasm/ort/ort-wasm-simd-threaded.asyncify.wasm",
     );
+  });
+
+  it("computes incremental JS SHA-256 matching WebCrypto across arbitrary multi-chunk boundaries", async () => {
+    const toHex = (buf: ArrayBuffer) =>
+      Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+
+    // Empty + exact 55, 56, 63, 64, 65 byte padding boundaries
+    for (const len of [0, 1, 55, 56, 63, 64, 65, 128, 1025]) {
+      const payload = new Uint8Array(len);
+      for (let i = 0; i < len; i += 1) {
+        payload[i] = (i * 31 + 17) & 0xff;
+      }
+      const expected = toHex(await crypto.subtle.digest("SHA-256", payload));
+      const hasher = new IncrementalSha256();
+      hasher.update(payload);
+      expect(hasher.digestHex()).toBe(expected);
+      // Idempotent digestHex()
+      expect(hasher.digestHex()).toBe(expected);
+      expect(hasher.byteLength).toBe(len);
+    }
+
+    // Multi-chunk 131 KiB payload fed in irregular prime-sized slices
+    const big = new Uint8Array(131_077);
+    for (let i = 0; i < big.byteLength; i += 1) {
+      big[i] = ((i * 131) ^ (i >>> 5)) & 0xff;
+    }
+    const expectedBig = toHex(await crypto.subtle.digest("SHA-256", big));
+    const chunkedHasher = new IncrementalSha256();
+    const sliceSizes = [1, 3, 7, 19, 63, 64, 65, 257, 4093, 16384];
+    let offset = 0;
+    let idx = 0;
+    while (offset < big.byteLength) {
+      const step = sliceSizes[idx % sliceSizes.length];
+      chunkedHasher.update(big.subarray(offset, Math.min(offset + step, big.byteLength)));
+      offset += step;
+      idx += 1;
+    }
+    expect(chunkedHasher.digestHex()).toBe(expectedBig);
+    expect(() => chunkedHasher.update(new Uint8Array([1]))).toThrow(/after digestHex/i);
+  });
+
+  it("streams ONNX protobuf external-data splitting and JIT QCast+QMul node reordering bit-exactly across any chunk size", () => {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder("utf-8");
+    const concat = (parts: readonly Uint8Array[]) => {
+      const total = parts.reduce((acc, p) => acc + p.byteLength, 0);
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const p of parts) {
+        out.set(p, off);
+        off += p.byteLength;
+      }
+      return out;
+    };
+    const fieldVarint = (num: number, val: number) =>
+      concat([encodeProtobufVarint(num * 8), encodeProtobufVarint(val)]);
+    const fieldBytes = (num: number, payload: Uint8Array) =>
+      concat([encodeProtobufVarint(num * 8 + 2), encodeProtobufVarint(payload.byteLength), payload]);
+    const fieldStr = (num: number, text: string) => fieldBytes(num, enc.encode(text));
+
+    const makeNode = (opType: string, name: string, inputs: string[], outputs: string[]) =>
+      concat([
+        ...inputs.map((inp) => fieldStr(1, inp)),
+        ...outputs.map((out) => fieldStr(2, out)),
+        fieldStr(3, name),
+        fieldStr(4, opType),
+      ]);
+
+    const makeTensor = (name: string, dims: number[], dataType: number, rawData: Uint8Array) =>
+      concat([
+        ...dims.map((d) => fieldVarint(1, d)),
+        fieldVarint(2, dataType),
+        fieldStr(8, name),
+        fieldBytes(9, rawData),
+      ]);
+
+    // Build synthetic ModelProto with prepended QCast+QMul pairs and 2 large + 2 small initializers
+    const weight0 = new Uint8Array(2048);
+    const weight1 = new Uint8Array(3072);
+    for (let i = 0; i < weight0.byteLength; i += 1) weight0[i] = (i * 13 + 5) & 0xff;
+    for (let i = 0; i < weight1.byteLength; i += 1) weight1[i] = (i * 29 + 3) & 0xff;
+    const scale0 = new Uint8Array([0x00, 0x3c, 0x00, 0x3c]); // small < 1024 B
+    const scale1 = new Uint8Array([0x00, 0x40, 0x00, 0x40]); // small < 1024 B
+
+    const origNodes = [
+      makeNode("Cast", "QCast_0", ["w0__qint8"], ["w0__qcast"]),
+      makeNode("Mul", "QMul_0", ["w0__qcast", "w0__qscale"], ["w0__deq"]),
+      makeNode("Cast", "QCast_1", ["w1__qint8"], ["w1__qcast"]),
+      makeNode("Mul", "QMul_1", ["w1__qcast", "w1__qscale"], ["w1__deq"]),
+      makeNode("Add", "PreAdd", ["x", "x"], ["h0"]),
+      makeNode("Conv", "Conv_0", ["h0", "w0__deq"], ["h1"]),
+      makeNode("Relu", "MidRelu", ["h1"], ["h2"]),
+      makeNode("Conv", "Conv_1", ["h2", "w1__deq"], ["h3"]),
+      makeNode("Conv", "Conv_1_reuse", ["h3", "w1__deq"], ["y"]),
+    ];
+
+    const origInitializers = [
+      makeTensor("w0__qint8", [32, 64], 3, weight0),
+      makeTensor("w0__qscale", [2], 10, scale0),
+      makeTensor("w1__qint8", [48, 64], 3, weight1),
+      makeTensor("w1__qscale", [2], 10, scale1),
+    ];
+
+    const graphBody = concat([
+      ...origNodes.map((n) => fieldBytes(1, n)),
+      fieldStr(2, "test_graph"),
+      ...origInitializers.map((t) => fieldBytes(5, t)),
+    ]);
+
+    const modelBytes = concat([
+      fieldVarint(1, 9), // ir_version
+      fieldStr(2, "weights-sol-test"), // producer_name
+      fieldBytes(7, graphBody), // graph
+      fieldBytes(8, fieldVarint(2, 17)), // opset_import
+    ]);
+
+    const runWithChunkSize = (chunkSize: number) => {
+      const extChunks: Array<{ readonly offset: number; readonly data: Uint8Array }> = [];
+      const splitter = new OnnxStreamSplitter({
+        externalDataLocation: "abc123-test.data",
+        externalSizeThreshold: 1024,
+        onExternalDataChunk: (slice, offset) => {
+          extChunks.push({ offset, data: new Uint8Array(slice) });
+        },
+      });
+      for (let off = 0; off < modelBytes.byteLength; off += chunkSize) {
+        splitter.push(modelBytes.subarray(off, Math.min(off + chunkSize, modelBytes.byteLength)));
+      }
+      const res = splitter.finish();
+      const extBuf = new Uint8Array(res.externalDataBytes);
+      for (const c of extChunks) {
+        extBuf.set(c.data, c.offset);
+      }
+      return { res, extBuf };
+    };
+
+    const full = runWithChunkSize(modelBytes.byteLength);
+    const by1 = runWithChunkSize(1);
+    const by7 = runWithChunkSize(7);
+    const by257 = runWithChunkSize(257);
+
+    // Byte-for-byte identical across 1-byte, 7-byte, 257-byte, and full-buffer streaming
+    expect(Array.from(by1.res.jitOnnxBytes)).toEqual(Array.from(full.res.jitOnnxBytes));
+    expect(Array.from(by7.res.jitOnnxBytes)).toEqual(Array.from(full.res.jitOnnxBytes));
+    expect(Array.from(by257.res.jitOnnxBytes)).toEqual(Array.from(full.res.jitOnnxBytes));
+    expect(Array.from(by1.extBuf)).toEqual(Array.from(full.extBuf));
+    expect(Array.from(by7.extBuf)).toEqual(Array.from(full.extBuf));
+
+    expect(full.res.externalizedTensors).toBe(2);
+    expect(full.res.totalInitializers).toBe(4);
+    expect(full.res.totalNodes).toBe(9);
+    expect(full.res.movedCastMulPairs).toBe(2);
+    expect(full.res.externalDataBytes).toBe(weight0.byteLength + weight1.byteLength);
+    expect(full.res.jitOnnxBytes.byteLength).toBeLessThan(1024);
+
+    // Decode emitted protobuf to verify exact JIT node order and external_data offsets/lengths
+    const parseFields = (buf: Uint8Array) => {
+      const fields: Array<{ readonly num: number; readonly wire: number; readonly val: number | Uint8Array }> = [];
+      let pos = 0;
+      const readV = () => {
+        let v = 0;
+        let m = 1;
+        while (pos < buf.byteLength) {
+          const b = buf[pos++];
+          v += (b & 0x7f) * m;
+          if ((b & 0x80) === 0) return v;
+          m *= 128;
+        }
+        throw new Error("EOF");
+      };
+      while (pos < buf.byteLength) {
+        const tag = readV();
+        const num = Math.floor(tag / 8);
+        const wire = tag & 7;
+        if (wire === 0) {
+          fields.push({ num, wire, val: readV() });
+        } else if (wire === 2) {
+          const len = readV();
+          fields.push({ num, wire, val: buf.subarray(pos, pos + len) });
+          pos += len;
+        } else {
+          throw new Error(`Unexpected wire ${wire}`);
+        }
+      }
+      return fields;
+    };
+
+    const modelFields = parseFields(full.res.jitOnnxBytes);
+    expect(modelFields.find((f) => f.num === 1)?.val).toBe(9);
+    expect(dec.decode(modelFields.find((f) => f.num === 2)?.val as Uint8Array)).toBe("weights-sol-test");
+    const graphBytesOut = modelFields.find((f) => f.num === 7)?.val as Uint8Array;
+    const graphFields = parseFields(graphBytesOut);
+
+    const emittedNodeNames = graphFields
+      .filter((f) => f.num === 1)
+      .map((f) => {
+        const nf = parseFields(f.val as Uint8Array);
+        return dec.decode(nf.find((x) => x.num === 3)?.val as Uint8Array);
+      });
+    expect(emittedNodeNames).toEqual([
+      "PreAdd",
+      "QCast_0",
+      "QMul_0",
+      "Conv_0",
+      "MidRelu",
+      "QCast_1",
+      "QMul_1",
+      "Conv_1",
+      "Conv_1_reuse",
+    ]);
+
+    const emittedInits = graphFields
+      .filter((f) => f.num === 5)
+      .map((f) => {
+        const tf = parseFields(f.val as Uint8Array);
+        const name = dec.decode(tf.find((x) => x.num === 8)?.val as Uint8Array);
+        const raw = tf.find((x) => x.num === 9)?.val as Uint8Array | undefined;
+        const dataLoc = tf.find((x) => x.num === 14)?.val as number | undefined;
+        const extMap: Record<string, string> = {};
+        for (const ef of tf.filter((x) => x.num === 13)) {
+          const kv = parseFields(ef.val as Uint8Array);
+          const k = dec.decode(kv.find((x) => x.num === 1)?.val as Uint8Array);
+          const v = dec.decode(kv.find((x) => x.num === 2)?.val as Uint8Array);
+          extMap[k] = v;
+        }
+        return { name, raw, dataLoc, extMap };
+      });
+
+    // Verify large weights are EXTERNAL and round-trip bit-exact from extBuf
+    const initW0 = emittedInits.find((i) => i.name === "w0__qint8")!;
+    const initW1 = emittedInits.find((i) => i.name === "w1__qint8")!;
+    const initS0 = emittedInits.find((i) => i.name === "w0__qscale")!;
+    expect(initW0.raw).toBeUndefined();
+    expect(initW0.dataLoc).toBe(1);
+    expect(initW0.extMap).toEqual({ location: "abc123-test.data", offset: "0", length: "2048" });
+    expect(Array.from(full.extBuf.subarray(0, 2048))).toEqual(Array.from(weight0));
+
+    expect(initW1.raw).toBeUndefined();
+    expect(initW1.dataLoc).toBe(1);
+    expect(initW1.extMap).toEqual({ location: "abc123-test.data", offset: "2048", length: "3072" });
+    expect(Array.from(full.extBuf.subarray(2048, 5120))).toEqual(Array.from(weight1));
+
+    // Verify small scale tensor stays inline
+    expect(initS0.dataLoc).toBeUndefined();
+    expect(Array.from(initS0.raw!)).toEqual(Array.from(scale0));
   });
 
   it("resolves SDXS-512 asset URLs and verifies manifest byte totals and 1-step Euler math", () => {
@@ -806,6 +1139,8 @@ describe("weights.sol core logic", () => {
     });
 
     vi.doMock("onnxruntime-web/webgpu", () => fakeOrt);
+    vi.doMock("onnxruntime-web/jspi", () => fakeOrt);
+    vi.doMock("onnxruntime-web/wasm", () => fakeOrt);
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("window", {
       location: { hostname: "127.0.0.1" },
@@ -948,6 +1283,226 @@ describe("weights.sol core logic", () => {
       expect(desktopEngine.isLoaded()).toBe(false);
     } finally {
       vi.doUnmock("onnxruntime-web/webgpu");
+      vi.doUnmock("onnxruntime-web/jspi");
+      vi.doUnmock("onnxruntime-web/wasm");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("orchestrates ephemeral per-stage Dedicated Web Workers on mobile and terminates each worker after stage completion", async () => {
+    const encoder = new TextEncoder();
+    const vocabPayload = encoder.encode(
+      JSON.stringify({
+        "<|startoftext|>": CLIP_BOS_TOKEN_ID,
+        "<|endoftext|>": CLIP_EOS_TOKEN_ID,
+        "c": 1,
+        "a": 2,
+        "t</w>": 3,
+        "ca": 4,
+        "cat</w>": 5,
+      }),
+    );
+    const mergesPayload = encoder.encode("#version: 0.2\nc a\nca t</w>\n");
+
+    const opfsFiles = new Map<string, Uint8Array>();
+    const opfsDir = {
+      getFileHandle: async (name: string) => {
+        const stored = opfsFiles.get(name);
+        if (!stored) throw new DOMException("Not found", "NotFoundError");
+        return {
+          getFile: async () => ({
+            size: stored.byteLength,
+            text: async () => new TextDecoder("utf-8").decode(stored),
+            arrayBuffer: async () => stored.slice().buffer,
+          }),
+        };
+      },
+      removeEntry: async (name: string) => {
+        opfsFiles.delete(name);
+      },
+    };
+
+    const workerLog: string[] = [];
+    let activeWorkers = 0;
+    let maxConcurrentWorkers = 0;
+    let failUnetWebgpu = false;
+
+    class FakeStageWorker {
+      public onmessage: ((ev: MessageEvent) => void) | null = null;
+      public onerror: ((ev: ErrorEvent) => void) | null = null;
+      public onmessageerror: (() => void) | null = null;
+      private terminated = false;
+
+      public constructor() {
+        activeWorkers += 1;
+        maxConcurrentWorkers = Math.max(maxConcurrentWorkers, activeWorkers);
+      }
+
+      public postMessage(req: Record<string, unknown>): void {
+        queueMicrotask(() => {
+          if (this.terminated) return;
+          if (req.type === "stage-asset") {
+            const target = String(req.targetFilename);
+            workerLog.push(`stage:${target}:split=${Boolean(req.splitOnnx)}`);
+            if (target.endsWith("vocab.json")) {
+              opfsFiles.set(target, vocabPayload);
+            } else if (target.endsWith("merges.txt")) {
+              opfsFiles.set(target, mergesPayload);
+            } else {
+              opfsFiles.set(target, new Uint8Array([1, 2, 3, 4]));
+            }
+            this.onmessage?.({
+              data: {
+                type: "stage-asset-done",
+                ok: true,
+                fromCache: false,
+                bytes: Number(req.expectedBytes) || 4,
+              },
+            } as MessageEvent);
+            return;
+          }
+
+          if (req.type === "run-stage") {
+            const stage = String(req.stage);
+            const backend = String(req.backend);
+            const variant = String(req.ortVariant);
+            const graphOpt = String(req.graphOpt);
+            const hasExt = Boolean(req.extDataPath && req.extDataOpfsName);
+            workerLog.push(`run:${stage}:${backend}:${variant}:${graphOpt}:ext=${hasExt}`);
+
+            if (stage === "unet" && backend === "webgpu" && failUnetWebgpu) {
+              this.onmessage?.({
+                data: { type: "run-stage-done", ok: false, stage, error: "Simulated WebGPU OOM" },
+              } as MessageEvent);
+              return;
+            }
+
+            if (stage === "clip") {
+              const out = new Float32Array(77 * 4).fill(0.2);
+              this.onmessage?.({
+                data: { type: "run-stage-done", ok: true, stage, dims: [1, 77, 4], buffer: out.buffer },
+              } as MessageEvent);
+            } else if (stage === "unet") {
+              const out = new Float32Array(4 * 64 * 64).fill(0.1);
+              this.onmessage?.({
+                data: { type: "run-stage-done", ok: true, stage, dims: [1, 4, 64, 64], buffer: out.buffer },
+              } as MessageEvent);
+            } else {
+              const out = new Float32Array(3 * 512 * 512).fill(0.0);
+              this.onmessage?.({
+                data: { type: "run-stage-done", ok: true, stage, dims: [1, 3, 512, 512], buffer: out.buffer },
+              } as MessageEvent);
+            }
+          }
+        });
+      }
+
+      public terminate(): void {
+        if (!this.terminated) {
+          this.terminated = true;
+          activeWorkers -= 1;
+          workerLog.push("terminate");
+        }
+      }
+    }
+
+    vi.stubGlobal("Worker", FakeStageWorker);
+    vi.stubGlobal("window", {
+      location: { hostname: "127.0.0.1" },
+      matchMedia: () => ({ matches: true }),
+    });
+    vi.stubGlobal("navigator", {
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+      hardwareConcurrency: 6,
+      maxTouchPoints: 5,
+      storage: {
+        getDirectory: async () => ({
+          getDirectoryHandle: async () => opfsDir,
+        }),
+      },
+      gpu: {
+        requestAdapter: async () => ({ features: new Set(["shader-f16"]) }),
+      },
+    });
+    vi.stubGlobal("ImageData", class FakeImageData {
+      public readonly data: Uint8ClampedArray;
+      public readonly width: number;
+      public readonly height: number;
+      public constructor(data: Uint8ClampedArray, width: number, height: number) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+    });
+    vi.stubGlobal("document", {
+      baseURI: "http://127.0.0.1:4173/",
+      createElement: () => ({
+        width: 512,
+        height: 512,
+        getContext: () => ({ putImageData: () => {} }),
+        toBlob: (cb: (b: Blob) => void) =>
+          cb(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: "image/png" })),
+      }),
+    });
+
+    try {
+      const engine = new SdxsImageEngine();
+      const opts = {
+        primaryGateway: "https://gateway.solanainternet.com",
+        fallbackGateway: "https://gateway.iqlabs.dev",
+        preferLocal: true,
+        strictSha256: true,
+      };
+
+      const loadRes = await engine.load(opts);
+      expect(loadRes.backend).toBe("webgpu");
+      expect(engine.isLoaded()).toBe(true);
+      expect(activeWorkers).toBe(0);
+      expect(maxConcurrentWorkers).toBe(1);
+      expect(workerLog.filter((e) => e.startsWith("stage:"))).toHaveLength(5);
+      expect(workerLog.some((e) => e.includes("cm_text_encoder.onnx:split=true"))).toBe(true);
+      expect(workerLog.some((e) => e.includes("cm_unet.onnx:split=true"))).toBe(true);
+      expect(workerLog.some((e) => e.includes("vae_decoder.onnx:split=false"))).toBe(true);
+
+      // WebGPU 3-stage ephemeral generation (jspi variant, disabled graph opt + externalData for CLIP/UNet, all for VAE)
+      workerLog.length = 0;
+      const gen1 = await engine.generate({ ...opts, prompt: "cat", seed: 1337 });
+      expect(gen1.backend).toBe("webgpu");
+      expect(gen1.blob.type).toBe("image/png");
+      expect(activeWorkers).toBe(0);
+      expect(maxConcurrentWorkers).toBe(1);
+      expect(workerLog).toEqual([
+        "run:clip:webgpu:jspi:disabled:ext=true",
+        "terminate",
+        "run:unet:webgpu:jspi:disabled:ext=true",
+        "terminate",
+        "run:vae:webgpu:jspi:all:ext=false",
+        "terminate",
+      ]);
+
+      // Mid-inference WebGPU failure falls back cleanly to WASM using the lean basic (14 MB) runtime
+      workerLog.length = 0;
+      failUnetWebgpu = true;
+      const gen2 = await engine.generate({ ...opts, prompt: "cat", seed: 1338 });
+      expect(gen2.backend).toBe("wasm");
+      expect(activeWorkers).toBe(0);
+      expect(workerLog).toEqual([
+        "run:clip:webgpu:jspi:disabled:ext=true",
+        "terminate",
+        "run:unet:webgpu:jspi:disabled:ext=true",
+        "terminate",
+        "run:clip:wasm:basic:disabled:ext=true",
+        "terminate",
+        "run:unet:wasm:basic:disabled:ext=true",
+        "terminate",
+        "run:vae:wasm:basic:all:ext=false",
+        "terminate",
+      ]);
+
+      await engine.unload();
+      expect(engine.isLoaded()).toBe(false);
+    } finally {
       vi.unstubAllGlobals();
     }
   });
@@ -1341,6 +1896,13 @@ describe("IQ profile inscription and Solana wallet layer", () => {
       expect(staticImportLines).not.toMatch(/@solana\/web3\.js|@iqlabs-official\/solana-sdk|@coral-xyz\/anchor|["']buffer["']|iq-inscribe\.ts/);
     }
 
+    const appSrc = fs.readFileSync(path.join(rootDir, "src/App.tsx"), "utf8");
+    const appStaticImports = appSrc
+      .split("\n")
+      .filter((line) => /^\s*import\s+(?!type\b)/.test(line))
+      .join("\n");
+    expect(appStaticImports).not.toMatch(/ImageStudio|sdxs-engine|sdxs-stage-worker|onnx-stream-split/);
+
     // Built bundle verification when dist/assets exists.
     const assetsDir = path.join(rootDir, "dist", "assets");
     if (fs.existsSync(assetsDir)) {
@@ -1348,9 +1910,23 @@ describe("IQ profile inscription and Solana wallet layer", () => {
       const indexChunks = files.filter((f) => /^index-.*\.js$/.test(f));
       const imageStudioChunks = files.filter((f) => /^ImageStudio-.*\.js$/.test(f));
       const inscribeModalChunks = files.filter((f) => /^InscribeModal-.*\.js$/.test(f));
+      const stageWorkerChunks = files.filter((f) => /^sdxs-stage-worker-.*\.js$/.test(f));
       expect(indexChunks.length).toBeGreaterThan(0);
       expect(imageStudioChunks.length).toBeGreaterThan(0);
       expect(inscribeModalChunks.length).toBeGreaterThan(0);
+      expect(stageWorkerChunks.length).toBeGreaterThan(0);
+
+      for (const file of indexChunks) {
+        const content = fs.readFileSync(path.join(assetsDir, file), "utf8");
+        expect(content).not.toContain("sdxs-stage-worker");
+        expect(content).not.toContain("OnnxStreamSplitter");
+        expect(content).not.toContain("ort.jspi");
+        expect(content).not.toContain("ort.webgpu");
+        expect(content).not.toContain("ort.wasm");
+        expect(content).not.toContain("image-studio-shell");
+        expect(content).not.toContain("storageBufferCacheMode");
+        expect(content).not.toContain("vendor-buffer");
+      }
 
       for (const file of [...indexChunks, ...imageStudioChunks, ...inscribeModalChunks]) {
         const content = fs.readFileSync(path.join(assetsDir, file), "utf8");

@@ -16,12 +16,24 @@ export const BOARD_PDA = "H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4";
 export const WLLAMA_WASM_SIG = "2DUNwwwJkkpeX5eGnEegwFEJ2UvUhjrpiNUkJHvFeQv47rUh54otmHoPkvbYcDXLanKMtK2dfhq2xPDG4KAfJjZz";
 export const WLLAMA_COMPAT_WASM_SIG = "3fgwiACQzAGSYoKHY8B4qXWqiGAkUHVUYLGNPdz3PybinJjb4hD331xP3fWB78nitkFX8jh3JRrFgrUVTeh8MH9k";
 
-// Mainnet Solana txv1 signature for onnxruntime-web@1.31.1 asyncify WASM binary.
-// prepare-pages-export omits the ~27.4 MiB .wasm binary from pages-dist/
-// while keeping the tiny ~53 KiB same-origin .mjs glue file for COOP/COEP worker safety.
+// Mainnet Solana txv1 signatures for onnxruntime-web@1.31.1 WASM runtimes.
+// prepare-pages-export omits the large .wasm binaries from pages-dist/
+// while keeping the tiny same-origin .mjs glue files for COOP/COEP worker safety.
 export const ORT_WASM_SIG =
   "531JRUxxcrDZgJGanK2WcjHGRG4VDf2UFYj8BNVrgHtUGzj1TfthUzpfDaJ2D6oSZMJoFMP14orWFCEefD5sYnPz";
 export const ORT_ASYNCIFY_WASM_BYTES = 28_747_738;
+export const ORT_ASYNCIFY_WASM_SHA256 =
+  "ca319e9539cd0f1e291cf56074760121eaf39650f5dbf84b6e52c07f4b2944ec";
+export const ORT_JSPI_WASM_SIG =
+  "zs8mH3DpvRqzFnShtBE8iEDES9drB4uuPPQutoXYLQXukbWD3fM2ygNtEFUuMusqv8ZmSuDm7FN7wyhrtCtcyVG";
+export const ORT_JSPI_WASM_BYTES = 17_920_659;
+export const ORT_JSPI_WASM_SHA256 =
+  "b89a3efceeb6df2ba29a66fef59f48fd7b7c22a62af54c3cfe05e63863a07fd5";
+export const ORT_BASIC_WASM_SIG =
+  "3AU2t5zSoMQKU7y63mb67rvF6L6CEYebJR3axNC84jtH6cV27AuZUiQ1peLqeZDHzhedGJgmefWsFL2mR5cNM5vb";
+export const ORT_BASIC_WASM_BYTES = 14_848_852;
+export const ORT_BASIC_WASM_SHA256 =
+  "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d";
 
 export const SDXS_IMAGE_MODEL = {
   id: "sdxs-512-dreamshaper-int8",

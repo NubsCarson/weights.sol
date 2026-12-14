@@ -36,6 +36,12 @@ const compatWasmSig = (
   process.env.WLLAMA_COMPAT_WASM_SIG ?? readConfigConstant(configSource, "WLLAMA_COMPAT_WASM_SIG")
 ).trim();
 const ortWasmSig = (process.env.ORT_WASM_SIG ?? readConfigConstant(configSource, "ORT_WASM_SIG")).trim();
+const ortJspiWasmSig = (
+  process.env.ORT_JSPI_WASM_SIG ?? readConfigConstant(configSource, "ORT_JSPI_WASM_SIG")
+).trim();
+const ortBasicWasmSig = (
+  process.env.ORT_BASIC_WASM_SIG ?? readConfigConstant(configSource, "ORT_BASIC_WASM_SIG")
+).trim();
 
 console.log("[prepare-pages-export] Building dist/...");
 execFileSync("npm", ["run", "build"], { cwd: rootDir, stdio: "inherit" });
@@ -62,12 +68,18 @@ if (compatWasmSig) {
   }
 }
 
-if (ortWasmSig) {
-  // Strip only the ~27.4 MiB .wasm binary; keep the ~53 KiB same-origin .mjs glue for COOP/COEP workers.
-  const target = path.join(wasmDir, "ort", "ort-wasm-simd-threaded.asyncify.wasm");
+// Strip each ORT .wasm binary when its on-chain sig is configured; keep all tiny same-origin .mjs glue files for COOP/COEP workers.
+const ortWasmBinaries = [
+  { sig: ortWasmSig, filename: "ort-wasm-simd-threaded.asyncify.wasm" },
+  { sig: ortJspiWasmSig, filename: "ort-wasm-simd-threaded.jspi.wasm" },
+  { sig: ortBasicWasmSig, filename: "ort-wasm-simd-threaded.wasm" },
+];
+for (const { sig, filename } of ortWasmBinaries) {
+  if (!sig) continue;
+  const target = path.join(wasmDir, "ort", filename);
   if (fs.existsSync(target)) {
     fs.rmSync(target, { force: true });
-    omitted.push("wasm/ort/ort-wasm-simd-threaded.asyncify.wasm");
+    omitted.push(`wasm/ort/${filename}`);
   }
 }
 
