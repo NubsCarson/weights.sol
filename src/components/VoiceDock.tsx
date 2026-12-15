@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { VOICE_TTS_MODELS } from "../config.ts";
+import type { VoiceTtsModelId } from "../types.ts";
 import {
   cleanTextForVoice,
   getSpeechRecognitionCtor,
@@ -6,6 +8,14 @@ import {
   listEnglishSpeechVoices,
   type SpeechRecognitionInstanceLike,
 } from "../voice-engine.ts";
+import { OfflineMicCapture } from "../voice-mic-recorder.ts";
+import {
+  clearVoiceCache,
+  getTtsModelSpec,
+  getVoicePreset,
+  neuralVoiceRuntime,
+  type VoiceLoadProgress,
+} from "../voice-tts-engine.ts";
 import { VolumeIcon } from "./Icons.tsx";
 
 export interface VoiceTurnResult {
@@ -14,26 +24,92 @@ export interface VoiceTurnResult {
   readonly modelName: string;
 }
 
-export type VoicePhase = "idle" | "listening" | "thinking" | "speaking";
+export type VoicePhase = "idle" | "loading" | "listening" | "thinking" | "speaking";
+
+export type VoiceEngineMode = "neural" | "browser";
 
 const SAMPLE_VOICE_LINE =
   "Hey, I am running locally in your browser from permanent Solana weights.";
 
+// Extract complete speakable sentences (or an early first clause) incrementally from streaming LLM text.
+export function extractReadySentences(
+  fullCleanText: string,
+  alreadyEmittedChars: number,
+): { readonly sentences: string[]; readonly nextCursor: number } {
+  const tail = fullCleanText.slice(alreadyEmittedChars);
+  if (!tail) return { sentences: [], nextCursor: alreadyEmittedChars };
+
+  const sentences: string[] = [];
+  let consumed = 0;
+
+  // For the very first chunk only, allow flushing at a comma/semicolon once >= 40 chars
+  // so voice playback starts fast even if the LLM writes a long single sentence.
+  if (alreadyEmittedChars === 0 && tail.length >= 44) {
+    const firstSentenceEnd = /[.!?]+(?:\s+)/.exec(tail);
+    if (!firstSentenceEnd || firstSentenceEnd.index > 70) {
+      const clauseMatch = /[,;:]\s+/.exec(tail.slice(36));
+      if (clauseMatch) {
+        const splitAt = 36 + clauseMatch.index + clauseMatch[0].length;
+        const firstClause = tail.slice(0, splitAt).trim();
+        if (firstClause.length >= 20) {
+          sentences.push(firstClause);
+          consumed = splitAt;
+        }
+      }
+    }
+  }
+
+  const remaining = tail.slice(consumed);
+  const re = /[.!?]+(?:\s+|$)/g;
+  let match: RegExpExecArray | null;
+  let localConsumed = 0;
+  while ((match = re.exec(remaining)) !== null) {
+    const endIdx = match.index + match[0].length;
+    const isAtEnd = endIdx === remaining.length;
+    if (isAtEnd && !/\s$/.test(match[0])) break;
+    const piece = remaining.slice(localConsumed, endIdx).trim();
+    if (piece.length >= 2) {
+      sentences.push(piece);
+    }
+    localConsumed = endIdx;
+  }
+
+  return { sentences, nextCursor: alreadyEmittedChars + consumed + localConsumed };
+}
+
 export function useVoiceSession({
   active,
+  isLocalPreview,
+  primaryGateway,
+  fallbackGateway,
+  strictSha256,
+  ttsModelId,
+  voicePresetId,
+  speed,
   onRunVoiceTurn,
 }: {
   readonly active: boolean;
+  readonly isLocalPreview: boolean;
+  readonly primaryGateway: string;
+  readonly fallbackGateway: string;
+  readonly strictSha256: boolean;
+  readonly ttsModelId: VoiceTtsModelId;
+  readonly voicePresetId: string;
+  readonly speed: number;
   readonly onRunVoiceTurn: (
     spokenText: string,
     signal: AbortSignal,
+    onStreamingText?: (partialReply: string) => void,
   ) => Promise<VoiceTurnResult | null>;
 }) {
+  const [engineMode, setEngineMode] = useState<VoiceEngineMode>("neural");
   const [phase, setPhase] = useState<VoicePhase>("idle");
   const [muted, setMuted] = useState(false);
   const [orbLevel, setOrbLevel] = useState(0);
   const [interimText, setInterimText] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [loadProgress, setLoadProgress] = useState<VoiceLoadProgress | null>(null);
+  const [lastMetrics, setLastMetrics] = useState<string>("");
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(() =>
     listEnglishSpeechVoices(),
   );
@@ -41,18 +117,40 @@ export function useVoiceSession({
 
   const activeRef = useRef(active);
   const mutedRef = useRef(muted);
+  const engineModeRef = useRef(engineMode);
+  const ttsModelIdRef = useRef(ttsModelId);
+  const voicePresetIdRef = useRef(voicePresetId);
+  const speedRef = useRef(speed);
   const selectedVoiceUriRef = useRef(selectedVoiceUri);
   const runTurnRef = useRef(onRunVoiceTurn);
+  const runtimeCfgRef = useRef({
+    primaryGateway,
+    fallbackGateway,
+    preferLocal: isLocalPreview,
+    strictSha256,
+  });
   const sessionTokenRef = useRef(0);
+  const liveSttBusyRef = useRef(false);
 
   const browserRecRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+  const offlineMicRef = useRef<OfflineMicCapture | null>(null);
   const abortTurnRef = useRef<AbortController | null>(null);
   const speakPulseTimerRef = useRef<number | null>(null);
 
   activeRef.current = active;
   mutedRef.current = muted;
+  engineModeRef.current = engineMode;
+  ttsModelIdRef.current = ttsModelId;
+  voicePresetIdRef.current = voicePresetId;
+  speedRef.current = speed;
   selectedVoiceUriRef.current = selectedVoiceUri;
   runTurnRef.current = onRunVoiceTurn;
+  runtimeCfgRef.current = {
+    primaryGateway,
+    fallbackGateway,
+    preferLocal: isLocalPreview,
+    strictSha256,
+  };
 
   useEffect(() => {
     if (!isSpeechSynthesisSupported()) return;
@@ -71,6 +169,13 @@ export function useVoiceSession({
   const stopAudioAndMic = useCallback(() => {
     abortTurnRef.current?.abort();
     abortTurnRef.current = null;
+    liveSttBusyRef.current = false;
+    neuralVoiceRuntime.stopPlayback();
+
+    if (offlineMicRef.current) {
+      offlineMicRef.current.cancel();
+      offlineMicRef.current = null;
+    }
 
     if (browserRecRef.current) {
       try {
@@ -95,6 +200,7 @@ export function useVoiceSession({
 
     setInterimText("");
     setOrbLevel(0);
+    setLoadProgress(null);
   }, []);
 
   const speakBrowserText = useCallback(async (text: string, signal: AbortSignal) => {
@@ -106,7 +212,6 @@ export function useVoiceSession({
 
     return new Promise<void>((resolve) => {
       let settled = false;
-
       const finish = () => {
         if (settled) return;
         settled = true;
@@ -118,7 +223,6 @@ export function useVoiceSession({
         signal.removeEventListener("abort", onAbort);
         resolve();
       };
-
       const onAbort = () => {
         window.speechSynthesis.cancel();
         finish();
@@ -129,10 +233,8 @@ export function useVoiceSession({
       const list = listEnglishSpeechVoices();
       const chosen =
         list.find((v) => v.voiceURI === selectedVoiceUriRef.current) ?? list[0];
-      if (chosen) {
-        utterance.voice = chosen;
-      }
-      utterance.rate = 1.04;
+      if (chosen) utterance.voice = chosen;
+      utterance.rate = speedRef.current;
       utterance.onstart = () => {
         speakPulseTimerRef.current = window.setInterval(() => {
           setOrbLevel(0.25 + Math.random() * 0.45);
@@ -162,24 +264,81 @@ export function useVoiceSession({
       setInterimText("");
       setVoiceError(null);
       setPhase("thinking");
-      setOrbLevel(0.18);
+      setOrbLevel(0.16);
+
+      const useNeural = engineModeRef.current === "neural";
+      let emittedCursor = 0;
+      let streamedAny = false;
+
+      const speaker = useNeural
+        ? neuralVoiceRuntime.createStreamingSpeaker({
+            modelId: ttsModelIdRef.current,
+            voiceId: voicePresetIdRef.current,
+            speed: speedRef.current,
+            options: {
+              ...runtimeCfgRef.current,
+              onProgress: (ev) => {
+                if (!controller.signal.aborted) setLoadProgress(ev);
+              },
+            },
+            signal: controller.signal,
+            onLevel: (lvl) => setOrbLevel(lvl),
+            onPlaybackStart: () => {
+              if (!controller.signal.aborted && token === sessionTokenRef.current) {
+                setLoadProgress(null);
+                setPhase("speaking");
+              }
+            },
+            onFirstAudio: (ms) => {
+              const spec = getTtsModelSpec(ttsModelIdRef.current);
+              setLastMetrics(`${spec.shortName} · ${ms} ms`);
+            },
+          })
+        : null;
 
       try {
-        const result = await runTurnRef.current(cleanedInput, controller.signal);
+        const result = await runTurnRef.current(
+          cleanedInput,
+          controller.signal,
+          speaker
+            ? (partialReply) => {
+                if (controller.signal.aborted) return;
+                const clean = cleanTextForVoice(partialReply);
+                const { sentences, nextCursor } = extractReadySentences(clean, emittedCursor);
+                if (sentences.length > 0) {
+                  emittedCursor = nextCursor;
+                  streamedAny = true;
+                  for (const s of sentences) {
+                    speaker.pushSentence(s);
+                  }
+                }
+              }
+            : undefined,
+        );
+
         if (controller.signal.aborted || token !== sessionTokenRef.current || !activeRef.current) {
           return;
         }
         if (!result || !result.replyText.trim()) {
-          if (!mutedRef.current) {
-            startListeningRef.current();
-          } else {
-            setPhase("idle");
-          }
+          if (!mutedRef.current) startListeningRef.current();
+          else setPhase("idle");
           return;
         }
 
-        setPhase("speaking");
-        await speakBrowserText(result.replyText, controller.signal);
+        if (speaker) {
+          const finalClean = cleanTextForVoice(result.replyText);
+          const remainder = finalClean.slice(emittedCursor).trim();
+          if (remainder) {
+            speaker.pushSentence(remainder);
+            streamedAny = true;
+          }
+          if (streamedAny) {
+            await speaker.finish();
+          }
+        } else {
+          setPhase("speaking");
+          await speakBrowserText(result.replyText, controller.signal);
+        }
 
         if (controller.signal.aborted || token !== sessionTokenRef.current || !activeRef.current) {
           return;
@@ -203,6 +362,39 @@ export function useVoiceSession({
     [speakBrowserText],
   );
 
+  const transcribeFinalBuffer = useCallback(
+    async (pcm16k: Float32Array, token: number) => {
+      if (token !== sessionTokenRef.current || !activeRef.current) return;
+      if (pcm16k.length < 1_600) {
+        setInterimText("");
+        if (!mutedRef.current) startListeningRef.current();
+        else setPhase("idle");
+        return;
+      }
+
+      setPhase("thinking");
+      setOrbLevel(0.18);
+
+      try {
+        const res = await neuralVoiceRuntime.transcribePcm16k(pcm16k, runtimeCfgRef.current);
+        if (token !== sessionTokenRef.current || !activeRef.current) return;
+        const transcript = res.text.trim();
+        if (!transcript) {
+          setInterimText("");
+          if (!mutedRef.current) startListeningRef.current();
+          else setPhase("idle");
+          return;
+        }
+        await processUserUtterance(transcript, token);
+      } catch (err) {
+        if (token !== sessionTokenRef.current) return;
+        setVoiceError(err instanceof Error ? err.message : "Speech recognition failed.");
+        setPhase("idle");
+      }
+    },
+    [processUserUtterance],
+  );
+
   const startListening = useCallback(() => {
     stopAudioAndMic();
     sessionTokenRef.current += 1;
@@ -213,9 +405,90 @@ export function useVoiceSession({
       return;
     }
 
+    if (engineModeRef.current === "neural") {
+      void (async () => {
+        try {
+          setVoiceError(null);
+          if (!neuralVoiceRuntime.isSttLoaded()) {
+            setPhase("loading");
+            await neuralVoiceRuntime.ensureSttLoaded({
+              ...runtimeCfgRef.current,
+              onProgress: (ev) => {
+                if (token === sessionTokenRef.current) setLoadProgress(ev);
+              },
+            });
+            setLoadProgress(null);
+            if (token !== sessionTokenRef.current || !activeRef.current || mutedRef.current) {
+              return;
+            }
+          }
+
+          // Pre-warm TTS + phonemizer quietly in background while user speaks.
+          void neuralVoiceRuntime.preloadPhonemizer();
+          if (neuralVoiceRuntime.getLoadedTtsModelId() !== ttsModelIdRef.current) {
+            void neuralVoiceRuntime
+              .ensureTtsLoaded(ttsModelIdRef.current, runtimeCfgRef.current)
+              .catch(() => {});
+          }
+
+          setPhase("listening");
+          setInterimText("");
+
+          const capture = new OfflineMicCapture({
+            vadAutoStop: true,
+            liveSnapshotIntervalMs: 420,
+            onLevel: (lvl) => {
+              if (token === sessionTokenRef.current) setOrbLevel(lvl);
+            },
+            onLiveSnapshot: (pcm16k) => {
+              if (
+                token !== sessionTokenRef.current ||
+                liveSttBusyRef.current ||
+                pcm16k.length < 2_400
+              ) {
+                return;
+              }
+              liveSttBusyRef.current = true;
+              void neuralVoiceRuntime
+                .transcribePcm16k(pcm16k, runtimeCfgRef.current)
+                .then((res) => {
+                  if (token === sessionTokenRef.current && res.text.trim()) {
+                    setInterimText(res.text.trim());
+                  }
+                })
+                .catch(() => {})
+                .finally(() => {
+                  liveSttBusyRef.current = false;
+                });
+            },
+            onAutoStop: (pcm16k) => {
+              if (offlineMicRef.current === capture) {
+                offlineMicRef.current = null;
+              }
+              void transcribeFinalBuffer(pcm16k, token);
+            },
+          });
+          offlineMicRef.current = capture;
+          await capture.start();
+        } catch (err) {
+          setLoadProgress(null);
+          if (token !== sessionTokenRef.current) return;
+          setVoiceError(
+            err instanceof Error
+              ? err.message
+              : "Microphone unavailable. Type below to hear spoken replies.",
+          );
+          setMuted(true);
+          mutedRef.current = true;
+          setPhase("idle");
+        }
+      })();
+      return;
+    }
+
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
-      setVoiceError("Speech recognition is unavailable here. Type below to hear spoken replies.");
+      setVoiceError("Browser speech unavailable. Switch to Neural Voice.");
       setPhase("idle");
       return;
     }
@@ -240,11 +513,8 @@ export function useVoiceSession({
       let interim = "";
       for (let i = 0; i < event.results.length; i += 1) {
         const chunk = event.results[i][0]?.transcript ?? "";
-        if (event.results[i].isFinal) {
-          finalText += chunk;
-        } else {
-          interim += chunk;
-        }
+        if (event.results[i].isFinal) finalText += chunk;
+        else interim += chunk;
       }
       latestFinal = finalText.trim();
       latestInterim = interim.trim();
@@ -258,25 +528,15 @@ export function useVoiceSession({
     rec.onerror = (event) => {
       if (token !== sessionTokenRef.current) return;
       const code = event?.error || "";
-      if (code === "no-speech" || code === "aborted") {
-        return;
-      }
+      if (code === "no-speech" || code === "aborted") return;
       fatalError = true;
-      if (code === "network") {
-        setVoiceError("Browser speech service blocked (for example Brave Shields). You can still type below to hear replies spoken.");
-        setMuted(true);
-        mutedRef.current = true;
-        setPhase("idle");
-        return;
-      }
-      if (code === "not-allowed" || code === "service-not-allowed") {
-        setVoiceError("Microphone permission denied.");
-        setMuted(true);
-        mutedRef.current = true;
-        setPhase("idle");
-        return;
-      }
-      setVoiceError(`Browser speech error (${code || "unknown"}).`);
+      setVoiceError(
+        code === "network"
+          ? "Browser speech blocked offline. Switch to Neural Voice."
+          : `Browser speech error (${code || "unknown"}).`,
+      );
+      setMuted(true);
+      mutedRef.current = true;
       setPhase("idle");
     };
 
@@ -285,7 +545,6 @@ export function useVoiceSession({
       browserRecRef.current = null;
       setOrbLevel(0);
       if (fatalError) return;
-
       const spoken = (latestFinal || latestInterim).trim();
       if (spoken && !handedOff) {
         handedOff = true;
@@ -307,10 +566,10 @@ export function useVoiceSession({
     try {
       rec.start();
     } catch {
-      setVoiceError("Could not start microphone listener.");
+      setVoiceError("Could not start microphone.");
       setPhase("idle");
     }
-  }, [processUserUtterance, stopAudioAndMic]);
+  }, [processUserUtterance, stopAudioAndMic, transcribeFinalBuffer]);
 
   startListeningRef.current = startListening;
 
@@ -332,7 +591,7 @@ export function useVoiceSession({
       sessionTokenRef.current += 1;
       stopAudioAndMic();
     };
-  }, [active, startListening, stopAudioAndMic]);
+  }, [active, engineMode, startListening, stopAudioAndMic]);
 
   const submitTypedVoicePrompt = useCallback(
     (text: string) => {
@@ -354,14 +613,41 @@ export function useVoiceSession({
 
     setVoiceError(null);
     setPhase("speaking");
-    await speakBrowserText(SAMPLE_VOICE_LINE, controller.signal);
+    try {
+      if (engineModeRef.current === "browser") {
+        await speakBrowserText(SAMPLE_VOICE_LINE, controller.signal);
+      } else {
+        await neuralVoiceRuntime.speakStreaming({
+          text: SAMPLE_VOICE_LINE,
+          modelId: ttsModelIdRef.current,
+          voiceId: voicePresetIdRef.current,
+          speed: speedRef.current,
+          options: {
+            ...runtimeCfgRef.current,
+            onProgress: (ev) => {
+              if (!controller.signal.aborted) setLoadProgress(ev);
+            },
+          },
+          signal: controller.signal,
+          onLevel: (lvl) => setOrbLevel(lvl),
+          onFirstAudio: (ms) => {
+            setLoadProgress(null);
+            const spec = getTtsModelSpec(ttsModelIdRef.current);
+            setLastMetrics(`${spec.shortName} · ${ms} ms`);
+          },
+        });
+        setLoadProgress(null);
+      }
+    } catch (err) {
+      setLoadProgress(null);
+      if (!controller.signal.aborted) {
+        setVoiceError(err instanceof Error ? err.message : "Could not play sample.");
+      }
+    }
 
     if (!controller.signal.aborted && token === sessionTokenRef.current && activeRef.current) {
-      if (!mutedRef.current) {
-        startListening();
-      } else {
-        setPhase("idle");
-      }
+      if (!mutedRef.current) startListening();
+      else setPhase("idle");
     }
   }, [speakBrowserText, startListening, stopAudioAndMic]);
 
@@ -372,16 +658,25 @@ export function useVoiceSession({
       startListening();
       return;
     }
-    if (phase === "listening" && browserRecRef.current) {
-      browserRecRef.current.stop();
-      return;
+    if (phase === "listening") {
+      if (offlineMicRef.current) {
+        const cap = offlineMicRef.current;
+        offlineMicRef.current = null;
+        const pcm = cap.stopAndGetPcm16k();
+        void transcribeFinalBuffer(pcm, sessionTokenRef.current);
+        return;
+      }
+      if (browserRecRef.current) {
+        browserRecRef.current.stop();
+        return;
+      }
     }
     if (phase === "idle") {
       setMuted(false);
       mutedRef.current = false;
       startListening();
     }
-  }, [phase, startListening]);
+  }, [phase, startListening, transcribeFinalBuffer]);
 
   const toggleMute = useCallback(() => {
     if (mutedRef.current) {
@@ -398,11 +693,15 @@ export function useVoiceSession({
   }, [startListening, stopAudioAndMic]);
 
   return {
+    engineMode,
+    setEngineMode,
     phase,
     muted,
     orbLevel,
     interimText,
     voiceError,
+    loadProgress,
+    lastMetrics,
     availableVoices,
     selectedVoiceUri,
     setSelectedVoiceUri,
@@ -419,6 +718,7 @@ export function VoiceOrbDock({
   orbLevel,
   interimText,
   voiceError,
+  loadProgress,
   onOrbClick,
 }: {
   readonly phase: VoicePhase;
@@ -426,15 +726,23 @@ export function VoiceOrbDock({
   readonly orbLevel: number;
   readonly interimText: string;
   readonly voiceError: string | null;
+  readonly loadProgress: VoiceLoadProgress | null;
   readonly onOrbClick: () => void;
 }) {
   const orbScale = (1 + orbLevel * 0.16).toFixed(3);
 
   const phaseLabel = (() => {
-    if (phase === "thinking") return "Thinking...";
+    if (phase === "loading") {
+      if (loadProgress && loadProgress.total > 0) {
+        const pct = Math.min(100, Math.round((loadProgress.loaded / loadProgress.total) * 100));
+        return `Loading voice (${pct}%)`;
+      }
+      return "Loading voice...";
+    }
+    if (phase === "thinking") return "Thinking";
     if (phase === "speaking") return "Speaking";
     if (phase === "listening") return "Listening";
-    return muted ? "Mic muted" : "Tap orb to talk";
+    return muted ? "Muted" : "Tap to talk";
   })();
 
   const orbAriaLabel =
@@ -443,7 +751,7 @@ export function VoiceOrbDock({
       : phase === "listening"
         ? "Listening - tap to send"
         : muted
-          ? "Microphone muted - tap to unmute"
+          ? "Muted - tap to unmute"
           : "Voice orb";
 
   return (
@@ -454,7 +762,7 @@ export function VoiceOrbDock({
         </div>
       ) : interimText ? (
         <div className="voice-dock-hint" aria-live="polite">
-          “{interimText}”
+          &ldquo;{interimText}&rdquo;
         </div>
       ) : null}
 
@@ -482,22 +790,41 @@ export function VoiceOrbDock({
 
 export function VoiceSettingsPopover({
   open,
+  engineMode,
+  ttsModelId,
+  voicePresetId,
+  speed,
   voices,
   selectedVoiceUri,
   phase,
+  lastMetrics,
+  onChangeEngineMode,
+  onChangeTtsModelId,
+  onChangeVoicePresetId,
+  onChangeSpeed,
   onChangeVoiceUri,
   onSampleVoice,
   onClose,
 }: {
   readonly open: boolean;
+  readonly engineMode: VoiceEngineMode;
+  readonly ttsModelId: VoiceTtsModelId;
+  readonly voicePresetId: string;
+  readonly speed: number;
   readonly voices: readonly SpeechSynthesisVoice[];
   readonly selectedVoiceUri: string;
   readonly phase: VoicePhase;
+  readonly lastMetrics: string;
+  readonly onChangeEngineMode: (mode: VoiceEngineMode) => void;
+  readonly onChangeTtsModelId: (id: VoiceTtsModelId) => void;
+  readonly onChangeVoicePresetId: (id: string) => void;
+  readonly onChangeSpeed: (speed: number) => void;
   readonly onChangeVoiceUri: (uri: string) => void;
   readonly onSampleVoice: () => void;
   readonly onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const [clearedNotice, setClearedNotice] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -521,13 +848,88 @@ export function VoiceSettingsPopover({
 
   if (!open) return null;
 
+  const modelSpec = getTtsModelSpec(ttsModelId);
+  const activePreset = getVoicePreset(ttsModelId, voicePresetId);
   const topVoices = voices.slice(0, 6);
 
   return (
     <div ref={ref} className="voice-settings-popover" role="dialog" aria-label="Voice settings">
       <div className="voice-settings-section">
-        <span className="voice-settings-label">Device voice</span>
-        {topVoices.length > 0 ? (
+        <span className="voice-settings-label">Model</span>
+        <div className="voice-picker-pills">
+          {VOICE_TTS_MODELS.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className="voice-pill-btn"
+              data-active={engineMode === "neural" && ttsModelId === m.id ? "true" : "false"}
+              onClick={() => {
+                onChangeEngineMode("neural");
+                onChangeTtsModelId(m.id);
+                onChangeVoicePresetId(m.voices[0].id);
+              }}
+            >
+              <span>{m.shortName}</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            className="voice-pill-btn"
+            data-active={engineMode === "browser" ? "true" : "false"}
+            onClick={() => onChangeEngineMode("browser")}
+          >
+            <span>System</span>
+          </button>
+        </div>
+      </div>
+
+      {engineMode === "neural" ? (
+        <>
+          <div className="voice-settings-section">
+            <span className="voice-settings-label">Voice</span>
+            <div className="voice-picker-pills">
+              {modelSpec.voices.map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  className="voice-pill-btn"
+                  data-active={activePreset.id === v.id ? "true" : "false"}
+                  onClick={() => onChangeVoicePresetId(v.id)}
+                >
+                  <span>{v.label}</span>
+                  <span className="voice-pill-accent">{v.accent}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="voice-settings-section">
+            <label htmlFor="voice-popover-speed" className="voice-settings-label">
+              Speed · <strong>{speed.toFixed(2)}x</strong>
+            </label>
+            <input
+              id="voice-popover-speed"
+              type="range"
+              className="voice-speed-slider"
+              min={0.7}
+              max={1.5}
+              step={0.05}
+              value={speed}
+              aria-valuetext={`${speed.toFixed(2)} times normal speed`}
+              style={
+                {
+                  "--attr-min": "0.7",
+                  "--attr-max": "1.5",
+                  "--control-value": String(speed),
+                } as React.CSSProperties
+              }
+              onChange={(e) => onChangeSpeed(Number(e.target.value))}
+            />
+          </div>
+        </>
+      ) : (
+        <div className="voice-settings-section">
+          <span className="voice-settings-label">Voice</span>
           <div className="voice-settings-options">
             {topVoices.map((voice) => (
               <button
@@ -538,28 +940,42 @@ export function VoiceSettingsPopover({
                 onClick={() => onChangeVoiceUri(voice.voiceURI)}
               >
                 <span className="voice-opt-title">{voice.name}</span>
-                <span className="voice-opt-desc">
-                  {voice.lang}
-                  {voice.localService ? " · Local" : ""}
-                </span>
               </button>
             ))}
           </div>
-        ) : (
-          <span className="voice-opt-desc">Using your browser&apos;s default system voice.</span>
-        )}
-      </div>
+        </div>
+      )}
 
       <div className="voice-settings-footer">
-        <button
-          type="button"
-          className="voice-sample-btn"
-          disabled={phase === "thinking"}
-          onClick={onSampleVoice}
-        >
-          <VolumeIcon size={14} />
-          <span>Sample voice</span>
-        </button>
+        <div className="voice-settings-footer-actions">
+          <button
+            type="button"
+            className="voice-sample-btn"
+            disabled={phase === "thinking" || phase === "loading"}
+            onClick={onSampleVoice}
+          >
+            <VolumeIcon size={14} />
+            <span>Sample</span>
+          </button>
+          {engineMode === "neural" ? (
+            <button
+              type="button"
+              className="voice-sample-btn subtle"
+              disabled={phase === "thinking" || phase === "loading"}
+              onClick={() => {
+                void (async () => {
+                  await neuralVoiceRuntime.unloadAll();
+                  await clearVoiceCache();
+                  setClearedNotice(true);
+                  window.setTimeout(() => setClearedNotice(false), 1500);
+                })();
+              }}
+            >
+              <span>{clearedNotice ? "Cleared" : "Reset cache"}</span>
+            </button>
+          ) : null}
+        </div>
+        {lastMetrics ? <span className="voice-settings-metrics">{lastMetrics}</span> : null}
       </div>
     </div>
   );

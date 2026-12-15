@@ -236,19 +236,28 @@ function MarkdownContent({
   );
 }
 
-export function MessageView({ message }: { readonly message: ChatMessage }) {
+export function MessageView({
+  message,
+  isSpeaking = false,
+  onToggleSpeak,
+}: {
+  readonly message: ChatMessage;
+  readonly isSpeaking?: boolean;
+  readonly onToggleSpeak?: (message: ChatMessage) => void;
+}) {
   const [copiedMessage, setCopiedMessage] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
+  const [localSpeaking, setLocalSpeaking] = useState(false);
 
-  const canSpeak = isSpeechSynthesisSupported();
+  const canSpeak = Boolean(onToggleSpeak) || isSpeechSynthesisSupported();
+  const speaking = onToggleSpeak ? isSpeaking : localSpeaking;
 
   useEffect(() => {
     return () => {
-      if (speaking && canSpeak) {
+      if (localSpeaking && isSpeechSynthesisSupported()) {
         window.speechSynthesis.cancel();
       }
     };
-  }, [speaking, canSpeak]);
+  }, [localSpeaking]);
 
   async function handleCopyMessage() {
     try {
@@ -261,19 +270,23 @@ export function MessageView({ message }: { readonly message: ChatMessage }) {
   }
 
   function handleToggleSpeak() {
-    if (!canSpeak) return;
-    if (speaking) {
+    if (onToggleSpeak) {
+      onToggleSpeak(message);
+      return;
+    }
+    if (!isSpeechSynthesisSupported()) return;
+    if (localSpeaking) {
       window.speechSynthesis.cancel();
-      setSpeaking(false);
+      setLocalSpeaking(false);
       return;
     }
     const cleanText = cleanTextForVoice(message.content);
     if (!cleanText) return;
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.onend = () => setSpeaking(false);
-    utterance.onerror = () => setSpeaking(false);
-    setSpeaking(true);
+    utterance.onend = () => setLocalSpeaking(false);
+    utterance.onerror = () => setLocalSpeaking(false);
+    setLocalSpeaking(true);
     window.speechSynthesis.speak(utterance);
   }
 

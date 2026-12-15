@@ -50,6 +50,7 @@ import {
   SDXS_IMAGE_MODEL,
   SITE_DOMAIN,
   VERIFIED_MODELS,
+  VOICE_TTS_MODELS,
 } from "./config.ts";
 import { loadSettings, saveSettings, type AppSettings } from "./settings.ts";
 import {
@@ -71,11 +72,16 @@ import {
   resolveModelUrl,
   syncForeverMagnetBoard,
 } from "./forever-magnet.ts";
-import type { AppMode, ChatMessage, ChatThread, ImageBackend, ModelEntry } from "./types.ts";
-import {
-  getSpeechRecognitionCtor,
-  isSpeechSynthesisSupported,
-} from "./voice-engine.ts";
+import type {
+  AppMode,
+  ChatMessage,
+  ChatThread,
+  ImageBackend,
+  ModelEntry,
+  VoiceTtsModelId,
+} from "./types.ts";
+import { cleanTextForVoice } from "./voice-engine.ts";
+import { neuralVoiceRuntime } from "./voice-tts-engine.ts";
 import { BrowserWeightEngine, type LoadProgressEvent } from "./wllama-engine.ts";
 
 const ImageStudio = lazy(() => import("./components/ImageStudio.tsx"));
@@ -163,6 +169,11 @@ export function App() {
       : "chat",
   );
   const [imageStudioMounted, setImageStudioMounted] = useState<boolean>(() => appMode === "image");
+  const [voiceModelId, setVoiceModelId] = useState<VoiceTtsModelId>("kokoro-82m-q8");
+  const [voicePresetId, setVoicePresetId] = useState<string>(VOICE_TTS_MODELS[0].voices[0].id);
+  const [voiceSpeed, setVoiceSpeed] = useState<number>(1.0);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const speakMessageAbortRef = useRef<AbortController | null>(null);
   const [imageStatus, setImageStatus] = useState<{
     readonly loaded: boolean;
     readonly loading: boolean;
@@ -187,11 +198,11 @@ export function App() {
   const [generating, setGenerating] = useState(false);
   const [liveTokPerSec, setLiveTokPerSec] = useState(0);
 
-  const canDictate = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
-  const canVoiceMode = useMemo(
-    () => Boolean(getSpeechRecognitionCtor()) && isSpeechSynthesisSupported(),
+  const canDictate = useMemo(
+    () => typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia),
     [],
   );
+  const canVoiceMode = useMemo(() => typeof window !== "undefined", []);
 
   const allModels = useMemo(() => {
     const map = new Map<string, ModelEntry>();
@@ -283,6 +294,8 @@ export function App() {
       abortBoardRef.current?.abort();
       abortLoadRef.current?.abort();
       abortGenRef.current?.abort();
+      speakMessageAbortRef.current?.abort();
+      neuralVoiceRuntime.stopPlayback();
       void engineRef.current?.unload();
       void unloadImageEngineRef.current?.();
     };
@@ -314,6 +327,59 @@ export function App() {
       setSidebarOpen(false);
     }
   }
+
+  const handleToggleSpeakMessage = useCallback(
+    (msg: ChatMessage) => {
+      if (speakingMessageId === msg.id) {
+        speakMessageAbortRef.current?.abort();
+        speakMessageAbortRef.current = null;
+        neuralVoiceRuntime.stopPlayback();
+        setSpeakingMessageId(null);
+        return;
+      }
+      speakMessageAbortRef.current?.abort();
+      const controller = new AbortController();
+      speakMessageAbortRef.current = controller;
+      const clean = cleanTextForVoice(msg.content);
+      if (!clean) return;
+      setSpeakingMessageId(msg.id);
+      void neuralVoiceRuntime
+        .speakStreaming({
+          text: clean,
+          modelId: voiceModelId,
+          voiceId: voicePresetId,
+          speed: voiceSpeed,
+          options: {
+            primaryGateway: settings.primaryGateway,
+            fallbackGateway: settings.fallbackGateway,
+            preferLocal: isLocalPreview,
+            strictSha256: settings.strictSha256,
+          },
+          signal: controller.signal,
+        })
+        .catch((err) => {
+          if (!controller.signal.aborted) {
+            setRuntimeError(err instanceof Error ? err.message : "Could not synthesize speech.");
+          }
+        })
+        .finally(() => {
+          if (speakMessageAbortRef.current === controller) {
+            speakMessageAbortRef.current = null;
+            setSpeakingMessageId(null);
+          }
+        });
+    },
+    [
+      speakingMessageId,
+      voiceModelId,
+      voicePresetId,
+      voiceSpeed,
+      settings.primaryGateway,
+      settings.fallbackGateway,
+      settings.strictSha256,
+      isLocalPreview,
+    ],
+  );
 
   function handleViewportScroll() {
     const el = viewportRef.current;
@@ -368,12 +434,20 @@ export function App() {
   }
 
   async function performLoadModel(model: ModelEntry): Promise<boolean> {
-    const primaryUrl = resolveModelUrl(model, settings.primaryGateway, isLocalPreview);
-    const fallbackUrl =
-      !isLocalPreview && settings.fallbackGateway !== settings.primaryGateway
-        ? resolveModelUrl(model, settings.fallbackGateway, false)
-        : null;
-    if (!primaryUrl) {
+    const candidates: Array<{ url: string; gateway: string }> = [];
+    const pushCandidate = (url: string | null, gateway: string) => {
+      if (url && !candidates.some((c) => c.url === url)) {
+        candidates.push({ url, gateway });
+      }
+    };
+    if (isLocalPreview) {
+      pushCandidate(resolveModelUrl(model, settings.primaryGateway, true), settings.primaryGateway);
+    }
+    pushCandidate(resolveModelUrl(model, settings.primaryGateway, false), settings.primaryGateway);
+    if (settings.fallbackGateway !== settings.primaryGateway) {
+      pushCandidate(resolveModelUrl(model, settings.fallbackGateway, false), settings.fallbackGateway);
+    }
+    if (candidates.length === 0) {
       setRuntimeError(`No downloadable source is configured for ${getModelShortName(model)}.`);
       return false;
     }
@@ -396,13 +470,6 @@ export function App() {
 
     if (!engineRef.current) {
       engineRef.current = new BrowserWeightEngine();
-    }
-
-    const candidates: Array<{ url: string; gateway: string }> = [
-      { url: primaryUrl, gateway: settings.primaryGateway },
-    ];
-    if (fallbackUrl && fallbackUrl !== primaryUrl) {
-      candidates.push({ url: fallbackUrl, gateway: settings.fallbackGateway });
     }
 
     let lastError: unknown = null;
@@ -602,6 +669,7 @@ export function App() {
   async function handleRunVoiceTurn(
     spokenText: string,
     signal: AbortSignal,
+    onStreamingText?: (partialReply: string) => void,
   ): Promise<VoiceTurnResult | null> {
     const text = spokenText.trim();
     if (!text) return null;
@@ -665,6 +733,7 @@ export function App() {
         abortSignal: signal,
         onToken: (update) => {
           setLiveTokPerSec(update.liveTokPerSec);
+          onStreamingText?.(update.text);
           commitActiveThread((prev) => ({
             ...prev,
             updatedAt: Date.now(),
@@ -876,6 +945,13 @@ export function App() {
 
   const voice = useVoiceSession({
     active: voiceActive,
+    isLocalPreview,
+    primaryGateway: settings.primaryGateway,
+    fallbackGateway: settings.fallbackGateway,
+    strictSha256: settings.strictSha256,
+    ttsModelId: voiceModelId,
+    voicePresetId,
+    speed: voiceSpeed,
     onRunVoiceTurn: handleRunVoiceTurn,
   });
 
@@ -1089,9 +1165,18 @@ export function App() {
                 </button>
                 <VoiceSettingsPopover
                   open={voiceSettingsOpen}
+                  engineMode={voice.engineMode}
+                  ttsModelId={voiceModelId}
+                  voicePresetId={voicePresetId}
+                  speed={voiceSpeed}
                   voices={voice.availableVoices}
                   selectedVoiceUri={voice.selectedVoiceUri}
                   phase={voice.phase}
+                  lastMetrics={voice.lastMetrics}
+                  onChangeEngineMode={voice.setEngineMode}
+                  onChangeTtsModelId={setVoiceModelId}
+                  onChangeVoicePresetId={setVoicePresetId}
+                  onChangeSpeed={setVoiceSpeed}
                   onChangeVoiceUri={voice.setSelectedVoiceUri}
                   onSampleVoice={() => void voice.sampleVoice()}
                   onClose={() => setVoiceSettingsOpen(false)}
@@ -1198,7 +1283,14 @@ export function App() {
                   ) {
                     items.push(renderModelSwitchDivider(`switch-${msg.id}`, msg.modelName));
                   }
-                  items.push(<MessageView key={msg.id} message={msg} />);
+                  items.push(
+                    <MessageView
+                      key={msg.id}
+                      message={msg}
+                      isSpeaking={speakingMessageId === msg.id}
+                      onToggleSpeak={handleToggleSpeakMessage}
+                    />,
+                  );
                   if (msg.role === "assistant" && msg.modelName) {
                     lastAssistantModel = msg.modelName;
                   }
@@ -1243,6 +1335,7 @@ export function App() {
               orbLevel={voice.orbLevel}
               interimText={voice.interimText}
               voiceError={voice.voiceError}
+              loadProgress={voice.loadProgress}
               onOrbClick={voice.handleOrbClick}
             />
           ) : null}
@@ -1286,6 +1379,10 @@ export function App() {
 
             {dictating && !voiceActive ? (
               <DictationBar
+                isLocalPreview={isLocalPreview}
+                primaryGateway={settings.primaryGateway}
+                fallbackGateway={settings.fallbackGateway}
+                strictSha256={settings.strictSha256}
                 onCancel={() => setDictating(false)}
                 onComplete={handleDictationComplete}
                 onError={setRuntimeError}

@@ -23,6 +23,8 @@ const MIME_TYPES = {
   ".gguf": "application/octet-stream",
   ".onnx": "application/octet-stream",
   ".onnx_data": "application/octet-stream",
+  ".bin": "application/octet-stream",
+  ".wav": "audio/wav",
 };
 
 function safeResolve(baseDir, relPath) {

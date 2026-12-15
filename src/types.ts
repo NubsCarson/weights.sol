@@ -2,6 +2,37 @@ export type AppMode = "chat" | "image";
 
 export type ImageBackend = "webgpu" | "wasm";
 
+export type VoiceTtsModelId = "kokoro-82m-q8" | "kitten-nano-0.8-int8";
+
+export interface VoiceAssetSpec {
+  readonly key: string;
+  readonly filename: string;
+  readonly label: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly localPath: string;
+  readonly sourceSig?: string;
+}
+
+export interface TtsVoicePreset {
+  readonly id: string;
+  readonly label: string;
+  readonly accent: string;
+  readonly gender: "female" | "male";
+  readonly speedPrior?: number;
+  readonly asset: VoiceAssetSpec;
+}
+
+export interface VoiceTtsModelSpec {
+  readonly id: VoiceTtsModelId;
+  readonly displayName: string;
+  readonly shortName: string;
+  readonly tagline: string;
+  readonly sampleRate: number;
+  readonly modelAsset: VoiceAssetSpec;
+  readonly voices: readonly TtsVoicePreset[];
+}
+
 export interface SdxsAssetSpec {
   readonly key: "textEncoder" | "unet" | "vaeDecoder" | "vocab" | "merges";
   readonly filename: string;

@@ -2,7 +2,7 @@
 
 > **You can't KYC math.**
 
-100% on-chain open-weight AI running locally in your browser via WebAssembly and WebGPU. Chat with GGUF LLMs, generate 512x512 images in 1 step with SDXS-512 DreamShaper (INT8), and permanently inscribe generated images to your IQ Profile on Solana. Zero servers, zero accounts, zero telemetry.
+100% on-chain open-weight AI running locally in your browser via WebAssembly and WebGPU. Chat with GGUF LLMs, generate 512x512 images in 1 step with SDXS-512 DreamShaper (INT8), have full offline neural voice-to-voice conversations with Kokoro-82M (Q8), KittenTTS Nano 0.8 (INT8), and Moonshine-Tiny (INT8), and permanently inscribe generated images to your IQ Profile on Solana. Zero servers, zero accounts, zero telemetry.
 
 Every byte of the stack lives permanently on Solana mainnet via [IQLabs](https://iqlabs.dev) and is indexed on [Forever Magnet](https://forevermagnet.sol.site): the GGUF LLM weights, the SDXS-512 INT8 ONNX diffusion weights, the `wllama` and `onnxruntime-web` WebAssembly inference runtimes, and the site UI itself (served as an IQ Pages static bundle from IQ Git).
 
@@ -44,9 +44,23 @@ All artifacts are permanently inscribed on Solana mainnet (`txv1`) and streamabl
 | `cm_text_encoder.onnx` | 117.89 MiB (123,618,150 B) | CLIP text encoder (INT8) | `sourceSig`: `MdYymus2vfhRTmSrZb8JN2v6mdcv3ckSfiJyrFG5yKfbSLwMtpWwEk5j1qBXr6DE7MEsS7pab2oKwjFiof9ZJBR`<br>`manifestSig`: `5B16yTd7SxB5iJFXLWTvw5uYTGaUfMeNKyXagwNJodLQ3f6SNz1kyU8fnxbdFx6XBXVpKwTDqHmd524Y77aQ6zao`<br>`infoHash`: `79504560ec4087ed3dbe0caa8816d26204f18281`<br>`sha256`: `61a0e2ce88d383e17cbb9be044a2bf01d5c3c1200095f4824c10ca4e2f1de374` |
 | `cm_unet.onnx` | 301.86 MiB (316,525,533 B) | SDXS UNet (INT8) | `sourceSig`: `4pe6jguWm74qdAVKenES2H8LUYSMjxTEfAagdxsqGQkyQh4LDoMeQerMGX4NGvDtAnYAt2CFnqTHNVMKrxCvxGXQ`<br>`manifestSig`: `4bjZoxamiJcSisyMsbBe6BrP5284Tducu6mpiB71euBNWPXGVnsyiVSrPHsUxVb8fL5PCzYqre3cegZV1W4RVWJV`<br>`infoHash`: `7c81866558a6b98407d6b19a62d4a36d926da848`<br>`sha256`: `a802eb2183e734ed338077e31ba679e69a54eb1e29bb06752fe5d11fef6df08b` |
 
+### Neural Voice Mode Assets (Kokoro-82M, KittenTTS Nano 0.8, Moonshine-Tiny)
+
+100% offline WebAssembly neural TTS and speech-to-text across 20 verified Solana mainnet artifacts (reusing the on-chain `onnxruntime-web@1.31.1` WASM runtime):
+
+| Artifact | Size | Role | Receipts |
+| --- | --- | --- | --- |
+| `kokoro-82m-q8.onnx` | 88.08 MiB (92,361,116 B) | Kokoro-82M Q8 studio TTS (7 voices) | `sourceSig`: `3xHgRqyyZAAD152QKbXruAswkCgeRg6RLUAvyk5L6skNzcvdghM4N2DLpfGniJd7u8KcY6XtEggeyYvKhu9yG9zd`<br>`manifestSig`: `5AKgr3GEj96qonvTwWjFECn6YBJa7dJGnXCzxPqNhjdAAf4JNFfroiqhepDw7PgxyEZ5MQipvu4mVNkvV5kC5jkz`<br>`infoHash`: `dd08923377abf4eb9cbe18144e6ad41857ca2579`<br>`sha256`: `fbae9257e1e05ffc727e951ef9b9c98418e6d79f1c9b6b13bd59f5c9028a1478` |
+| `kitten-tts-nano-0.8-int8.onnx` | 23.24 MiB (24,369,971 B) | KittenTTS Nano 0.8 INT8 fast TTS (8 voices) | `sourceSig`: `32iuNkhP6ZpRXrxmWo13xFY2g6MdPsbXCWKibJEuzDFTxRTZNpMN4Qeyk2fu4Tk8yHYshmwiX5eeABQ1ELH3Keov`<br>`manifestSig`: `5xAWKqZJRhAUY95boABsu95Ac4qLNuqB9i9fhqjtSUfjjxJVKbTWRuvr6ynmEYkCwsVmNduxtz7JttGfQZRbbYyA`<br>`infoHash`: `31e50f8e0cabbeb396c196092a6d4e7faa5fb294`<br>`sha256`: `f7b0afcbee92870b32b8e0276d855b954dc25470c9f051b376ac7eee537c76fc` |
+| `moonshine-tiny-encoder-int8.onnx` | 7.55 MiB (7,919,835 B) | Moonshine-Tiny INT8 offline STT encoder | `sourceSig`: `3UZwPtqCRshwwbeHsaXoF9LiLFwZin7CBQpqk2kf7PyH8ok7Bs1jgmS6mvpd8NjbavjUFNAac9EyKwtzYhz6pGU1`<br>`manifestSig`: `3REZCzEKhVZYEU39oQZTQnfWM8eieqDnX4HDWe8DKW8SJ6Y2BRzGvxZ2AGMSWPeMZ7ekFpTxLUhgSAc4UitRJCHP`<br>`infoHash`: `4a980f2c7094937e487a60aa88c508c303d1ad34`<br>`sha256`: `2981b85cfd6a4647ec37fe139e268cbc2c8a24102bf1fbb70dedeb7964995be8` |
+| `moonshine-tiny-decoder-int8.onnx` | 19.25 MiB (20,189,512 B) | Moonshine-Tiny INT8 offline STT decoder | `sourceSig`: `3xnFHx8khq5trNpLiKmTfArE6Nzqf6qoKJkFdZUZCa1uNrU5dp5xJZ9xCFayfsWp1W2MrWjNSHKwcE1CS9Y4ZrTi`<br>`manifestSig`: `4GtK9FhHnr3ChPL4jaYJ1Go2hnFtTe34H6jDZgcdFZadq7jeoaXPw4qr73acorCLMbJtDBcXWauhyuB8ntmCayM9`<br>`infoHash`: `dd6664d4927da4e3fbf7ceeb0af53bcd6a30cb73`<br>`sha256`: `bd126e9e95c62b2236116f676f80877ddde488599631014149f92196cd8ae3a7` |
+| `moonshine-tiny-vocab.json` | 300.1 KiB (307,260 B) | Moonshine-Tiny tokenizer vocab | `sourceSig`: `2aa7b9JoowLneAiKAToiW3skR5kRo2g8Nz85yoscvZ7P7Gdcutfx28uyWYT6k8fH9Lyc9SuGDAXHbdXByVk54EjH`<br>`sha256`: `608ca83fc874507e0ff72d0505dc39d9cc95b100e0ce979dbc1625aedd94b532` |
+
+All 7 Kokoro-82M voice embeddings (`af_heart`, `af_bella`, `af_sky`, `am_michael`, `am_adam`, `bf_emma`, `bm_george`) and all 8 KittenTTS Nano 0.8 voice embeddings (`bella`, `jasper`, `luna`, `bruno`, `rosie`, `hugo`, `kiki`, `leo`) are pinned with verified `sourceSig` and SHA-256 digests in `src/config.ts`.
+
 ### On-Chain Site Source (IQ Git)
 
-- **IQ Git repo (`weights.sol.site`) V2.1.1 tree sig:** `4DfGkkU3AF4JWArDQ3LUNSGJyGtx7bcH2xkFX3cnAWJtZvBUgZzNwqitw19DeMz23ChreVqqooAxGK3wfuiqJsfT`
+- **IQ Git repo (`weights.sol.site`) V2.2.0 tree sig:** `3LGPenzLPtNF5jAextJtionsDQKnkAsxsEpM8KPuyuf8kQTBFKHhpADLR9X36DpcPPHdgFRTAAnD4rSecYiZRkwa`
 
 ## Offline Verification (`curl` + `shasum`)
 

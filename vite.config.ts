@@ -41,6 +41,9 @@ export default defineConfig({
           ) {
             return "vendor-iq-sdk";
           }
+          if (id.includes("/node_modules/phonemizer/")) {
+            return "vendor-phonemizer";
+          }
           return undefined;
         },
       },
