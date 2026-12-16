@@ -199,7 +199,29 @@ export function saveChats(chats: readonly ChatThread[]): void {
         ...chat,
         messages: chat.messages
           .slice(-MAX_MESSAGES_PER_CHAT)
-          .map((msg) => ({ ...msg, isStreaming: false, isThinkingOpen: false })),
+          .map((msg) => {
+            const {
+              imageDataUrl: _omitImg,
+              generatedImage: _omitGenImg,
+              generatedAudio: _omitGenAud,
+              mediaProgress: _omitProg,
+              ...rest
+            } = msg;
+            const fallbackContent =
+              rest.content.trim().length > 0
+                ? rest.content
+                : msg.generatedImage
+                  ? `Generated image: ${msg.generatedImage.prompt}`
+                  : msg.generatedAudio
+                    ? `Generated music (${Math.round(msg.generatedAudio.durationSec)}s): ${msg.generatedAudio.prompt}`
+                    : rest.content;
+            return {
+              ...rest,
+              content: fallbackContent,
+              isStreaming: false,
+              isThinkingOpen: false,
+            };
+          }),
       }));
     localStorage.setItem(CHATS_STORAGE_KEY, JSON.stringify(serializable));
   } catch {

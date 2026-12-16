@@ -69,12 +69,15 @@ export function DictationBar({
       if (cancelled) return;
       const canvas = canvasRef.current;
       if (canvas) {
-        const dpr = window.devicePixelRatio || 1;
-        const width = canvas.clientWidth || 300;
-        const height = canvas.clientHeight || 28;
-        if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-          canvas.width = Math.round(width * dpr);
-          canvas.height = Math.round(height * dpr);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const parentW = canvas.parentElement?.clientWidth || 280;
+        const width = Math.max(80, Math.floor(parentW));
+        const height = 28;
+        const targetW = Math.round(width * dpr);
+        const targetH = Math.round(height * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
         }
         const ctx = canvas.getContext("2d");
         if (ctx) {
@@ -101,7 +104,7 @@ export function DictationBar({
           for (let i = 0; i < count; i += 1) {
             const idx = startIndex + i;
             const amp = idx < history.length ? history[idx] : 0.05;
-            const barH = Math.max(2, amp * (height - 4));
+            const barH = Math.max(2, amp * (height - 6));
             const x = i * step;
             ctx.globalAlpha = idx < history.length ? 0.35 + amp * 0.65 : 0.16;
             ctx.fillRect(x, midY - barH / 2, barW, barH);
@@ -137,12 +140,19 @@ export function DictationBar({
             if (cancelled || finishingRef.current || liveBusyRef.current || pcm16k.length < 2_400) {
               return;
             }
+            // Skip near-silent buffers so Moonshine never hallucinates on room noise.
+            let sumSq = 0;
+            for (let i = 0; i < pcm16k.length; i += 4) sumSq += pcm16k[i]! * pcm16k[i]!;
+            const rms = Math.sqrt(sumSq / Math.max(1, pcm16k.length / 4));
+            if (rms < 0.012) return;
             liveBusyRef.current = true;
             void neuralVoiceRuntime
               .transcribePcm16k(pcm16k, runtimeCfgRef.current)
               .then((res) => {
-                if (!cancelled && !finishingRef.current && res.text.trim()) {
-                  setLivePreview(res.text.trim());
+                const text = res.text.trim();
+                const isRepetitionLoop = /^(\b\w+\b)(?:\s+\1){3,}/i.test(text);
+                if (!cancelled && !finishingRef.current && text && !isRepetitionLoop) {
+                  setLivePreview(text);
                 }
               })
               .catch(() => {})
@@ -207,48 +217,55 @@ export function DictationBar({
   }
 
   return (
-    <div className="dictation-bar" role="region" aria-label="Voice dictation">
-      <button
-        type="button"
-        className="composer-icon-btn dictation-cancel-btn"
-        title="Cancel dictation"
-        aria-label="Cancel dictation"
-        disabled={transcribing}
-        onClick={handleCancelClick}
-      >
-        <CloseIcon size={18} />
-      </button>
+    <div className="dictation-shell" role="region" aria-label="Voice dictation">
+      {livePreview ? (
+        <div className="dictation-preview" aria-live="polite">
+          {livePreview}
+        </div>
+      ) : null}
 
-      <div className="dictation-center">
-        <canvas ref={canvasRef} className="dictation-wave" aria-hidden="true" />
-        {livePreview ? (
-          <span className="dictation-preview" aria-live="polite">
-            {livePreview}
-          </span>
-        ) : null}
-      </div>
-
-      <div className="dictation-actions">
+      <div className="dictation-bar">
         <button
           type="button"
-          className="composer-icon-btn dictation-done-btn"
-          title="Stop and insert text"
-          aria-label="Stop and insert text"
+          className="composer-icon-btn dictation-cancel-btn"
+          title="Cancel dictation"
+          aria-label="Cancel dictation"
           disabled={transcribing}
-          onClick={() => void handleFinish(false)}
+          onClick={handleCancelClick}
         >
-          <StopSquareIcon size={13} />
+          <CloseIcon size={18} />
         </button>
-        <button
-          type="button"
-          className="send-btn"
-          title="Transcribe and send"
-          aria-label="Transcribe and send"
-          disabled={transcribing}
-          onClick={() => void handleFinish(true)}
-        >
-          <ArrowUpIcon size={17} />
-        </button>
+
+        <div className="dictation-center">
+          {transcribing ? (
+            <span className="dictation-transcribing">Transcribing...</span>
+          ) : (
+            <canvas ref={canvasRef} className="dictation-wave" aria-hidden="true" />
+          )}
+        </div>
+
+        <div className="dictation-actions">
+          <button
+            type="button"
+            className="composer-icon-btn dictation-done-btn"
+            title="Stop and insert text"
+            aria-label="Stop and insert text"
+            disabled={transcribing}
+            onClick={() => void handleFinish(false)}
+          >
+            <StopSquareIcon size={13} />
+          </button>
+          <button
+            type="button"
+            className="send-btn"
+            title="Transcribe and send"
+            aria-label="Transcribe and send"
+            disabled={transcribing}
+            onClick={() => void handleFinish(true)}
+          >
+            <ArrowUpIcon size={17} />
+          </button>
+        </div>
       </div>
     </div>
   );

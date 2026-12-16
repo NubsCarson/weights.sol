@@ -1,19 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   parseMarkdownBlocks,
   tokenizeInlineMarkdown,
   type MarkdownBlock,
 } from "../markdown.ts";
-import type { ChatMessage } from "../types.ts";
+import type { ChatMessage, GeneratedAudioPayload, GeneratedImagePayload } from "../types.ts";
 import { cleanTextForVoice, isSpeechSynthesisSupported } from "../voice-engine.ts";
 import {
   CheckIcon,
   ChevronRightIcon,
   CodeIcon,
   CopyIcon,
+  DownloadIcon,
   FileTextIcon,
+  PauseIcon,
   PlayIcon,
+  RefreshIcon,
   StopSquareIcon,
+  UploadIcon,
   VolumeIcon,
   WeightsMarkIcon,
 } from "./Icons.tsx";
@@ -236,14 +240,263 @@ function MarkdownContent({
   );
 }
 
+function formatDurationSec(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
+
+function formatGenMs(ms: number): string {
+  const r = Math.max(1, Math.round(ms));
+  return r < 1000 ? `${r} ms` : `${(r / 1000).toFixed(2)} s`;
+}
+
+function InlineImageCard({
+  image,
+  messageId,
+  disabled,
+  onInscribe,
+  onRegenerate,
+}: {
+  readonly image: GeneratedImagePayload;
+  readonly messageId: string;
+  readonly disabled: boolean;
+  readonly onInscribe?: (messageId: string, item: GeneratedImagePayload) => void;
+  readonly onRegenerate?: (prompt: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  function handleDownload() {
+    const link = document.createElement("a");
+    link.href = image.objectUrl;
+    link.download = `weights-${image.modelId}-${image.seed}.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  async function handleCopy() {
+    if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) return;
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": image.blob })]);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <div className="inline-media-card inline-image-card" data-testid="inline-generated-image">
+      <div className="inline-image-frame">
+        <img
+          src={image.objectUrl}
+          alt={image.prompt}
+          width={512}
+          height={512}
+          className="inline-image-output"
+          data-testid="generated-image-output"
+        />
+      </div>
+      <div className="inline-media-actions">
+        {onInscribe ? (
+          <button
+            type="button"
+            className={
+              image.inscription
+                ? "image-action-btn image-action-btn-inscribed"
+                : "image-action-btn image-action-btn-inscribe"
+            }
+            disabled={disabled}
+            data-testid="btn-inscribe-profile"
+            onClick={() => onInscribe(messageId, image)}
+          >
+            {image.inscription ? <CheckIcon size={13} /> : <UploadIcon size={13} />}
+            <span>{image.inscription ? "Inscribed" : "Inscribe to Profile"}</span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="image-action-btn"
+          data-testid="btn-download-png"
+          onClick={handleDownload}
+        >
+          <DownloadIcon size={13} />
+          <span>Download</span>
+        </button>
+        <button type="button" className="image-action-btn" onClick={() => void handleCopy()}>
+          {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+          <span>{copied ? "Copied" : "Copy"}</span>
+        </button>
+        {onRegenerate ? (
+          <button
+            type="button"
+            className="image-action-btn"
+            disabled={disabled}
+            onClick={() => onRegenerate(image.prompt)}
+          >
+            <RefreshIcon size={13} />
+            <span>New seed</span>
+          </button>
+        ) : null}
+      </div>
+      <div className="msg-assistant-footer">
+        <span className="msg-meta" data-testid="image-gen-time">
+          {image.modelId === "sd-turbo-4step" ? "SD-Turbo · 4 steps" : "SDXS-512 · 1 step"} ·{" "}
+          {formatGenMs(image.elapsedMs)} · {image.backend === "webgpu" ? "WebGPU" : "WASM"}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function InlineAudioCard({
+  audio,
+  messageId,
+  disabled,
+  onInscribe,
+  onVariation,
+}: {
+  readonly audio: GeneratedAudioPayload;
+  readonly messageId: string;
+  readonly disabled: boolean;
+  readonly onInscribe?: (messageId: string, item: GeneratedAudioPayload) => void;
+  readonly onVariation?: (prompt: string) => void;
+}) {
+  const playerRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+
+  useEffect(() => {
+    return () => {
+      if (playerRef.current) {
+        playerRef.current.pause();
+        playerRef.current = null;
+      }
+    };
+  }, []);
+
+  function togglePlay() {
+    if (playing && playerRef.current) {
+      playerRef.current.pause();
+      setPlaying(false);
+      return;
+    }
+    if (!playerRef.current) {
+      const el = new Audio(audio.objectUrl);
+      el.ontimeupdate = () => {
+        if (el.duration > 0) setProgress(Math.min(1, el.currentTime / el.duration));
+      };
+      el.onended = () => {
+        setPlaying(false);
+        setProgress(0);
+      };
+      playerRef.current = el;
+    }
+    setPlaying(true);
+    void playerRef.current.play().catch(() => setPlaying(false));
+  }
+
+  function handleDownload() {
+    const link = document.createElement("a");
+    link.href = audio.objectUrl;
+    link.download = `weights-music-${audio.seed}.wav`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  return (
+    <div className="inline-media-card inline-audio-card" data-testid="music-track-card">
+      <div className="inline-audio-top">
+        <button
+          type="button"
+          className="music-play-btn"
+          aria-label={playing ? "Pause track" : "Play track"}
+          onClick={togglePlay}
+        >
+          {playing ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
+        </button>
+        <div className="music-waveform inline-audio-wave" aria-hidden="true">
+          {audio.peaks.map((peak, idx) => {
+            const ratio = idx / Math.max(1, audio.peaks.length);
+            const filled = playing && ratio <= progress;
+            return (
+              <span
+                key={idx}
+                className="music-wave-bar"
+                data-filled={filled ? "true" : "false"}
+                style={{ height: `${Math.round(peak * 100)}%` }}
+              />
+            );
+          })}
+        </div>
+        <span className="inline-audio-dur">{formatDurationSec(audio.durationSec)}</span>
+      </div>
+
+      <div className="inline-media-actions">
+        {onInscribe ? (
+          <button
+            type="button"
+            className={
+              audio.inscription
+                ? "image-action-btn image-action-btn-inscribed"
+                : "image-action-btn image-action-btn-inscribe"
+            }
+            disabled={disabled}
+            onClick={() => onInscribe(messageId, audio)}
+          >
+            {audio.inscription ? <CheckIcon size={13} /> : <UploadIcon size={13} />}
+            <span>{audio.inscription ? "Inscribed" : "Inscribe to Profile"}</span>
+          </button>
+        ) : null}
+        <button type="button" className="image-action-btn" onClick={handleDownload}>
+          <DownloadIcon size={13} />
+          <span>Download WAV</span>
+        </button>
+        {onVariation ? (
+          <button
+            type="button"
+            className="image-action-btn"
+            disabled={disabled}
+            onClick={() => onVariation(audio.prompt)}
+          >
+            <RefreshIcon size={13} />
+            <span>Variation</span>
+          </button>
+        ) : null}
+      </div>
+
+      <div className="msg-assistant-footer">
+        <span className="msg-meta">
+          MusicGen Small · {formatDurationSec(audio.durationSec)} · {(audio.elapsedMs / 1000).toFixed(1)}s ·{" "}
+          {audio.backend === "webgpu" ? "WebGPU" : "WASM"}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function MessageView({
   message,
   isSpeaking = false,
+  isBusy = false,
   onToggleSpeak,
+  onInscribeMedia,
+  onRegenerateImage,
+  onVariationAudio,
 }: {
   readonly message: ChatMessage;
   readonly isSpeaking?: boolean;
+  readonly isBusy?: boolean;
   readonly onToggleSpeak?: (message: ChatMessage) => void;
+  readonly onInscribeMedia?: (
+    messageId: string,
+    item: GeneratedImagePayload | GeneratedAudioPayload,
+  ) => void;
+  readonly onRegenerateImage?: (prompt: string) => void;
+  readonly onVariationAudio?: (prompt: string) => void;
 }) {
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [localSpeaking, setLocalSpeaking] = useState(false);
@@ -293,6 +546,22 @@ export function MessageView({
   if (message.role === "user") {
     return (
       <article className="msg-user-row" data-role="user">
+        {message.imageDataUrl ? (
+          <div className="msg-user-image-wrap">
+            <img
+              src={message.imageDataUrl}
+              alt={message.imageName || "Attached photo"}
+              className="msg-user-image"
+            />
+          </div>
+        ) : message.imageName ? (
+          <div className="msg-user-files">
+            <span className="msg-file-pill">
+              <FileTextIcon size={12} />
+              <span>{message.imageName}</span>
+            </span>
+          </div>
+        ) : null}
         {message.attachmentNames && message.attachmentNames.length > 0 ? (
           <div className="msg-user-files">
             {message.attachmentNames.map((name) => (
@@ -309,8 +578,9 @@ export function MessageView({
   }
 
   const hasThinking = Boolean(message.thinking && message.thinking.trim().length > 0);
+  const hasMedia = Boolean(message.generatedImage || message.generatedAudio || message.mediaProgress);
   const isWaitingForFirstToken =
-    Boolean(message.isStreaming) && !message.content.trim() && !hasThinking;
+    Boolean(message.isStreaming) && !message.content.trim() && !hasThinking && !hasMedia;
 
   const thoughtLabel = message.isThinkingOpen
     ? "Thinking..."
@@ -337,6 +607,44 @@ export function MessageView({
               </summary>
               <div className="thought-body">{message.thinking}</div>
             </details>
+          ) : null}
+
+          {message.mediaProgress ? (
+            <div className="inline-progress-card" role="status" aria-live="polite">
+              <div className="inline-progress-head">
+                <span className="thinking-orb" aria-hidden="true" />
+                <span className="inline-progress-label">{message.mediaProgress.label}</span>
+                {message.mediaProgress.detail ? (
+                  <span className="inline-progress-detail">{message.mediaProgress.detail}</span>
+                ) : null}
+              </div>
+              <div className="load-progress-track">
+                <div
+                  className="load-progress-fill"
+                  style={{ width: `${Math.max(5, Math.min(100, message.mediaProgress.percent))}%` }}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {message.generatedImage ? (
+            <InlineImageCard
+              image={message.generatedImage}
+              messageId={message.id}
+              disabled={isBusy}
+              onInscribe={onInscribeMedia}
+              onRegenerate={onRegenerateImage}
+            />
+          ) : null}
+
+          {message.generatedAudio ? (
+            <InlineAudioCard
+              audio={message.generatedAudio}
+              messageId={message.id}
+              disabled={isBusy}
+              onInscribe={onInscribeMedia}
+              onVariation={onVariationAudio}
+            />
           ) : null}
 
           {isWaitingForFirstToken ? (

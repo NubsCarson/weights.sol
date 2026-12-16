@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { FOREVER_MAGNET_URL, SITE_DOMAIN } from "../config.ts";
-import type { AppMode, ChatThread } from "../types.ts";
+import type { ChatThread, ComposerTool } from "../types.ts";
 import {
   CheckIcon,
   CloseIcon,
   ImageIcon,
+  MusicIcon,
   PanelLeftIcon,
   PencilIcon,
   SettingsIcon,
@@ -16,8 +17,8 @@ import {
 export function Sidebar({
   chats,
   activeChatId,
-  appMode,
-  onSelectMode,
+  composerTool,
+  onSelectTool,
   onNewChat,
   onSelectChat,
   onRenameChat,
@@ -27,8 +28,8 @@ export function Sidebar({
 }: {
   readonly chats: readonly ChatThread[];
   readonly activeChatId: string;
-  readonly appMode: AppMode;
-  readonly onSelectMode: (mode: AppMode) => void;
+  readonly composerTool: ComposerTool;
+  readonly onSelectTool: (tool: ComposerTool) => void;
   readonly onNewChat: () => void;
   readonly onSelectChat: (chatId: string) => void;
   readonly onRenameChat: (chatId: string, title: string) => void;
@@ -86,11 +87,22 @@ export function Sidebar({
         <button
           type="button"
           className="sidebar-action-item"
-          data-active={appMode === "image" ? "true" : "false"}
-          onClick={() => onSelectMode("image")}
+          data-active={composerTool === "image" ? "true" : "false"}
+          data-testid="sidebar-tool-image"
+          onClick={() => onSelectTool("image")}
         >
           <ImageIcon size={17} />
-          <span>Images</span>
+          <span>Create image</span>
+        </button>
+        <button
+          type="button"
+          className="sidebar-action-item"
+          data-active={composerTool === "music" ? "true" : "false"}
+          data-testid="sidebar-tool-music"
+          onClick={() => onSelectTool("music")}
+        >
+          <MusicIcon size={17} />
+          <span>Create music</span>
         </button>
       </nav>
 

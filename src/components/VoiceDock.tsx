@@ -16,7 +16,7 @@ import {
   neuralVoiceRuntime,
   type VoiceLoadProgress,
 } from "../voice-tts-engine.ts";
-import { VolumeIcon } from "./Icons.tsx";
+import { RefreshIcon, VolumeIcon } from "./Icons.tsx";
 
 export interface VoiceTurnResult {
   readonly replyText: string;
@@ -719,6 +719,10 @@ export function VoiceOrbDock({
   interimText,
   voiceError,
   loadProgress,
+  cameraActive = false,
+  cameraVideoRef,
+  onFlipCamera,
+  onSnapCamera,
   onOrbClick,
 }: {
   readonly phase: VoicePhase;
@@ -727,6 +731,10 @@ export function VoiceOrbDock({
   readonly interimText: string;
   readonly voiceError: string | null;
   readonly loadProgress: VoiceLoadProgress | null;
+  readonly cameraActive?: boolean;
+  readonly cameraVideoRef?: React.RefObject<HTMLVideoElement | null>;
+  readonly onFlipCamera?: () => void;
+  readonly onSnapCamera?: () => void;
   readonly onOrbClick: () => void;
 }) {
   const orbScale = (1 + orbLevel * 0.16).toFixed(3);
@@ -755,7 +763,36 @@ export function VoiceOrbDock({
           : "Voice orb";
 
   return (
-    <div className="voice-dock" data-phase={phase}>
+    <div className="voice-dock" data-phase={phase} data-camera={cameraActive ? "true" : "false"}>
+      {cameraActive ? (
+        <div className="voice-camera-card">
+          <video
+            ref={cameraVideoRef}
+            className="voice-camera-video"
+            autoPlay
+            playsInline
+            muted
+            onClick={onSnapCamera}
+            title="Tap to describe what the camera sees"
+          />
+          <span className="voice-camera-live-pill">
+            <span className="voice-camera-dot" aria-hidden="true" />
+            <span>Live</span>
+          </span>
+          {onFlipCamera ? (
+            <button
+              type="button"
+              className="voice-camera-flip-btn"
+              title="Switch camera"
+              aria-label="Switch camera"
+              onClick={onFlipCamera}
+            >
+              <RefreshIcon size={13} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {voiceError ? (
         <div className="voice-dock-alert" role="alert">
           <span>{voiceError}</span>

@@ -25,6 +25,7 @@ import {
   ChevronRightIcon,
   CloseIcon,
   CopyIcon,
+  MusicIcon,
   RefreshIcon,
   UploadIcon,
   WalletIcon,
@@ -406,20 +407,30 @@ export function InscribeModal({
 
         <div className="modal-body inscribe-body">
           <div className="inscribe-preview-row">
-            <img
-              src={image.objectUrl}
-              alt={image.prompt}
-              width={64}
-              height={64}
-              className="inscribe-preview-thumb"
-            />
+            {image.blob.type.startsWith("audio/") ? (
+              <div className="inscribe-preview-thumb inscribe-preview-audio" aria-hidden="true">
+                <MusicIcon size={24} />
+              </div>
+            ) : (
+              <img
+                src={image.objectUrl}
+                alt={image.prompt}
+                width={64}
+                height={64}
+                className="inscribe-preview-thumb"
+              />
+            )}
             <div className="inscribe-preview-meta">
               <p className="inscribe-preview-prompt">{image.prompt}</p>
               <div className="inscribe-preview-badges">
                 {encoded ? (
                   <>
                     <span className="model-badge">
-                      {encoded.mime === "image/webp" ? "WebP" : "PNG"} 512x512
+                      {encoded.mime === "audio/wav"
+                        ? "WAV 32 kHz"
+                        : encoded.mime === "image/webp"
+                          ? "WebP 512x512"
+                          : "PNG 512x512"}
                     </span>
                     <span className="model-badge">{formatBytes(encoded.imageBytes)}</span>
                     <span className="model-badge">
@@ -429,7 +440,9 @@ export function InscribeModal({
                 ) : phase === "success" ? (
                   <span className="model-badge inscribe-status-ok-badge">Permanent on-chain</span>
                 ) : (
-                  <span className="model-badge">Preparing WebP...</span>
+                  <span className="model-badge">
+                    {image.blob.type.startsWith("audio/") ? "Preparing WAV..." : "Preparing WebP..."}
+                  </span>
                 )}
               </div>
             </div>

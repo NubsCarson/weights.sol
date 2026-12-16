@@ -40,7 +40,7 @@ const PLACEHOLDER_OWNER = "1".repeat(44);
 
 export interface EncodedInscriptionImage {
   readonly dataUrl: string;
-  readonly mime: "image/webp" | "image/png";
+  readonly mime: "image/webp" | "image/png" | "audio/wav";
   readonly filename: string;
   readonly imageBytes: number;
   readonly quality: number | null;
@@ -171,11 +171,12 @@ export function buildFeedImageRow(
   dataUrl: string,
   owner: string,
 ): {
-  readonly row: { readonly kind: "image"; readonly body: string; readonly who: string };
+  readonly row: { readonly kind: "image" | "audio"; readonly body: string; readonly who: string };
   readonly json: string;
   readonly byteLength: number;
 } {
-  const row = { kind: "image" as const, body: dataUrl, who: owner };
+  const kind = dataUrl.startsWith("data:audio/") ? ("audio" as const) : ("image" as const);
+  const row = { kind, body: dataUrl, who: owner };
   const json = JSON.stringify(row);
   const byteLength = new TextEncoder().encode(json).length;
   return { row, json, byteLength };
@@ -284,6 +285,22 @@ export async function encodeImageForInscription(
   blob: Blob,
   seed: number,
 ): Promise<EncodedInscriptionImage> {
+  if (blob.type.startsWith("audio/")) {
+    const audioBytes = new Uint8Array(await blob.arrayBuffer());
+    const filename = `weights-music-${seed}.wav`;
+    const dataUrl = `data:audio/wav;name=${filename};base64,${bytesToBase64(audioBytes)}`;
+    const rowByteLength = buildFeedImageRow(dataUrl, PLACEHOLDER_OWNER).byteLength;
+    return {
+      dataUrl,
+      mime: "audio/wav",
+      filename,
+      imageBytes: audioBytes.byteLength,
+      quality: null,
+      rowByteLength,
+      chunks: countInscriptionChunks(rowByteLength),
+    };
+  }
+
   let chosenBlob: Blob = blob;
   let mime: "image/webp" | "image/png" = "image/png";
   let quality: number | null = null;
@@ -683,7 +700,7 @@ async function sweepBurnerInternal(
 async function notifyGateways(
   sig: string,
   owner: string,
-  row: { readonly kind: "image"; readonly body: string; readonly who: string },
+  row: { readonly kind: "image" | "audio"; readonly body: string; readonly who: string },
 ): Promise<void> {
   const payload = JSON.stringify({ txSignature: sig, signer: owner, row });
   await Promise.allSettled(

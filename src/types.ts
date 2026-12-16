@@ -1,6 +1,48 @@
-export type AppMode = "chat" | "image";
+export type AppMode = "chat" | "image" | "music";
+
+export type ComposerTool = "chat" | "image" | "music";
 
 export type ImageBackend = "webgpu" | "wasm";
+
+export type ImageModelId = "sdxs-512" | "sd-turbo-4step";
+
+export interface InscribedMediaRecord {
+  readonly sig: string;
+  readonly owner: string;
+  readonly refundedLamports: number;
+}
+
+export interface GeneratedImagePayload {
+  readonly id: string;
+  readonly prompt: string;
+  readonly seed: number;
+  readonly modelId: ImageModelId;
+  readonly backend: ImageBackend;
+  readonly elapsedMs: number;
+  readonly blob: Blob;
+  readonly objectUrl: string;
+  readonly inscription?: InscribedMediaRecord;
+}
+
+export interface GeneratedAudioPayload {
+  readonly id: string;
+  readonly prompt: string;
+  readonly seed: number;
+  readonly durationSec: number;
+  readonly elapsedMs: number;
+  readonly backend: ImageBackend;
+  readonly blob: Blob;
+  readonly objectUrl: string;
+  readonly peaks: readonly number[];
+  readonly inscription?: InscribedMediaRecord;
+}
+
+export interface InlineMediaProgress {
+  readonly kind: "image" | "music";
+  readonly label: string;
+  readonly percent: number;
+  readonly detail?: string;
+}
 
 export type VoiceTtsModelId = "kokoro-82m-q8" | "kitten-nano-0.8-int8";
 
@@ -67,6 +109,11 @@ export interface ChatMessage {
   readonly role: "user" | "assistant";
   readonly content: string;
   readonly attachmentNames?: readonly string[];
+  readonly imageDataUrl?: string;
+  readonly imageName?: string;
+  readonly generatedImage?: GeneratedImagePayload;
+  readonly generatedAudio?: GeneratedAudioPayload;
+  readonly mediaProgress?: InlineMediaProgress;
   readonly thinking?: string;
   readonly thinkingTokenCount?: number;
   readonly isThinkingOpen?: boolean;

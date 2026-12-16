@@ -48,14 +48,20 @@ export class ClipTokenizer {
   private readonly vocab: Readonly<Record<string, number>>;
   private readonly bosTokenId: number;
   private readonly eosTokenId: number;
+  private readonly padTokenId: number;
   private readonly byteEncoder: Map<number, string>;
   private readonly bpeRanks: Map<string, number>;
   private readonly cache: Map<string, string>;
 
-  constructor(vocab: Readonly<Record<string, number>>, mergesText: string) {
+  constructor(
+    vocab: Readonly<Record<string, number>>,
+    mergesText: string,
+    options: { readonly padTokenId?: number } = {},
+  ) {
     this.vocab = vocab;
     this.bosTokenId = vocab["<|startoftext|>"] ?? CLIP_BOS_TOKEN_ID;
     this.eosTokenId = vocab["<|endoftext|>"] ?? CLIP_EOS_TOKEN_ID;
+    this.padTokenId = options.padTokenId ?? this.eosTokenId;
     this.byteEncoder = buildBytesToUnicode();
     this.bpeRanks = new Map<string, number>();
 
@@ -137,7 +143,7 @@ export class ClipTokenizer {
     return out;
   }
 
-  public encode(text: string): BigInt64Array {
+  private encodeNumberArray(text: string): number[] {
     const cleaned = text.replace(/\s+/g, " ").trim().toLowerCase();
     const tokenIds: number[] = [];
     const matches = cleaned.match(CLIP_PATTERN) ?? [];
@@ -156,16 +162,30 @@ export class ClipTokenizer {
     }
 
     const maxContent = CLIP_MAX_LENGTH - 2;
-    const ids = new BigInt64Array(CLIP_MAX_LENGTH);
-    ids[0] = BigInt(this.bosTokenId);
+    const out = new Array<number>(CLIP_MAX_LENGTH);
+    out[0] = this.bosTokenId;
     const count = Math.min(tokenIds.length, maxContent);
     for (let i = 0; i < count; i += 1) {
-      ids[i + 1] = BigInt(tokenIds[i]);
+      out[i + 1] = tokenIds[i];
     }
-    ids[count + 1] = BigInt(this.eosTokenId);
+    out[count + 1] = this.eosTokenId;
     for (let i = count + 2; i < CLIP_MAX_LENGTH; i += 1) {
-      ids[i] = BigInt(this.eosTokenId);
+      out[i] = this.padTokenId;
+    }
+    return out;
+  }
+
+  public encode(text: string): BigInt64Array {
+    const arr = this.encodeNumberArray(text);
+    const ids = new BigInt64Array(CLIP_MAX_LENGTH);
+    for (let i = 0; i < CLIP_MAX_LENGTH; i += 1) {
+      ids[i] = BigInt(arr[i]);
     }
     return ids;
+  }
+
+  public encodeInt32(text: string): Int32Array {
+    const arr = this.encodeNumberArray(text);
+    return Int32Array.from(arr);
   }
 }

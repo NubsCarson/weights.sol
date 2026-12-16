@@ -3,22 +3,31 @@ import {
   ACCEPTED_FILE_INPUT,
   buildPromptWithAttachments,
   compactChatHistory,
+  detectInlineToolIntent,
+  isAcceptedImageFile,
   isAcceptedTextFilename,
+  readImageFileAttachment,
+  type ImageAttachment,
   type TextAttachment,
 } from "./attachments.ts";
 import {
   ArrowUpIcon,
   ArrowUpRightIcon,
   AudioLinesIcon,
+  CameraIcon,
+  CameraOffIcon,
+  CheckIcon,
   ChevronDownIcon,
   CloseIcon,
   CodeIcon,
-  CompassIcon,
+  CopyIcon,
   FileTextIcon,
   HelpCircleIcon,
+  ImageIcon,
   LightbulbIcon,
   MicIcon,
   MicOffIcon,
+  MusicIcon,
   PanelLeftIcon,
   PlusIcon,
   SlidersIcon,
@@ -46,8 +55,12 @@ import {
   DEFAULT_MAX_TOKENS_THINKING,
   FOREVER_MAGNET_URL,
   IQLABS_URL,
+  LFM2_VL_MODEL,
+  LOCAL_BENCHMARK_MODELS,
   MOBILE_SAFE_MAX_BYTES,
+  MUSICGEN_SMALL_MODEL,
   SDXS_IMAGE_MODEL,
+  SD_TURBO_IMAGE_MODEL,
   SITE_DOMAIN,
   VERIFIED_MODELS,
   VOICE_TTS_MODELS,
@@ -73,18 +86,23 @@ import {
   syncForeverMagnetBoard,
 } from "./forever-magnet.ts";
 import type {
-  AppMode,
   ChatMessage,
   ChatThread,
-  ImageBackend,
+  ComposerTool,
+  GeneratedAudioPayload,
+  GeneratedImagePayload,
+  ImageModelId,
+  InscribedMediaRecord,
   ModelEntry,
   VoiceTtsModelId,
 } from "./types.ts";
 import { cleanTextForVoice } from "./voice-engine.ts";
 import { neuralVoiceRuntime } from "./voice-tts-engine.ts";
+import { musicRuntime } from "./music-engine.ts";
+import { captureVideoFrameToDataUrl, visionRuntime } from "./vision-engine.ts";
 import { BrowserWeightEngine, type LoadProgressEvent } from "./wllama-engine.ts";
 
-const ImageStudio = lazy(() => import("./components/ImageStudio.tsx"));
+const InscribeModal = lazy(() => import("./components/InscribeModal.tsx"));
 
 const SYSTEM_PROMPT =
   "You are a helpful, clear, and concise AI assistant running locally in the user's browser.";
@@ -97,21 +115,42 @@ const STARTER_CHIPS = [
     id: "solana",
     label: "Explain Solana in 1 sentence",
     prompt: "Explain Solana in 1 sentence.",
+    tool: "chat" as const,
     icon: "sparkle" as const,
+  },
+  {
+    id: "image",
+    label: "Create an image",
+    prompt: "a cute cyberpunk Shiba Inu wearing glowing neon sunglasses, digital art",
+    tool: "image" as const,
+    icon: "image" as const,
+  },
+  {
+    id: "music",
+    label: "Make a lo-fi beat",
+    prompt: "chill lo-fi hip hop beat with dusty vinyl crackle and warm rhodes chords",
+    tool: "music" as const,
+    icon: "music" as const,
   },
   {
     id: "html",
     label: "Build an HTML counter",
     prompt: "Write a tiny self-contained HTML counter widget inside one ```html``` code block.",
+    tool: "chat" as const,
     icon: "code" as const,
   },
-  {
-    id: "ideas",
-    label: "Weekend project ideas",
-    prompt: "Give me 3 fun weekend project ideas in concise bullet points.",
-    icon: "compass" as const,
-  },
 ];
+
+const MUSIC_DURATIONS = [5, 8, 12] as const;
+
+function randomMediaSeed(): number {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return (buf[0] & 0x7fffffff) || 1;
+  }
+  return Math.max(1, Math.floor(Math.random() * 0x7fffffff));
+}
 
 function isMobileViewport(): boolean {
   return typeof window !== "undefined" && window.innerWidth <= 820;
@@ -146,9 +185,14 @@ export function App() {
       : null,
   );
 
+  const baseVerifiedModels = useMemo(
+    () => (isLocalPreview ? [...VERIFIED_MODELS, ...LOCAL_BENCHMARK_MODELS] : VERIFIED_MODELS),
+    [isLocalPreview],
+  );
+
   const { verified, community } = useMemo(
-    () => mergeCatalogWithBoard(VERIFIED_MODELS, boardModels),
-    [boardModels],
+    () => mergeCatalogWithBoard(baseVerifiedModels, boardModels),
+    [baseVerifiedModels, boardModels],
   );
 
   const [selectedModelId, setSelectedModelId] = useState<string>(
@@ -162,25 +206,30 @@ export function App() {
   const [pendingDeleteChat, setPendingDeleteChat] = useState<ChatThread | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobileViewport());
-  const [appMode, setAppMode] = useState<AppMode>(() =>
-    typeof window !== "undefined" &&
-    new URLSearchParams(window.location.search).get("mode")?.toLowerCase() === "image"
-      ? "image"
-      : "chat",
-  );
-  const [imageStudioMounted, setImageStudioMounted] = useState<boolean>(() => appMode === "image");
+  const [composerTool, setComposerTool] = useState<ComposerTool>(() => {
+    if (typeof window === "undefined") return "chat";
+    const m = new URLSearchParams(window.location.search).get("mode")?.toLowerCase();
+    if (m === "image") return "image";
+    if (m === "music") return "music";
+    return "chat";
+  });
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const plusMenuRef = useRef<HTMLDivElement | null>(null);
+  const [imageModelId, setImageModelId] = useState<ImageModelId>("sdxs-512");
+  const [musicDurationSec, setMusicDurationSec] = useState<number>(5);
+  const sdxsEngineRef = useRef<import("./sdxs-engine.ts").SdxsImageEngine | null>(null);
+  const sdTurboEngineRef = useRef<import("./sd-turbo-engine.ts").SdTurboImageEngine | null>(null);
+  const createdObjectUrlsRef = useRef<string[]>([]);
+  const [inscribeModalState, setInscribeModalState] = useState<{
+    readonly messageId: string;
+    readonly item: GeneratedImagePayload | GeneratedAudioPayload;
+  } | null>(null);
+
   const [voiceModelId, setVoiceModelId] = useState<VoiceTtsModelId>("kokoro-82m-q8");
   const [voicePresetId, setVoicePresetId] = useState<string>(VOICE_TTS_MODELS[0].voices[0].id);
   const [voiceSpeed, setVoiceSpeed] = useState<number>(1.0);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const speakMessageAbortRef = useRef<AbortController | null>(null);
-  const [imageStatus, setImageStatus] = useState<{
-    readonly loaded: boolean;
-    readonly loading: boolean;
-    readonly generating: boolean;
-    readonly backend: ImageBackend | null;
-  }>({ loaded: false, loading: false, generating: false, backend: null });
-  const unloadImageEngineRef = useRef<(() => Promise<void>) | null>(null);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [thinkingEnabled, setThinkingEnabled] = useState(false);
 
@@ -194,7 +243,15 @@ export function App() {
 
   const [promptInput, setPromptInput] = useState("");
   const [attachments, setAttachments] = useState<TextAttachment[]>([]);
+  const [attachedImage, setAttachedImage] = useState<ImageAttachment | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<"user" | "environment">("environment");
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraActiveRef = useRef(cameraActive);
+  cameraActiveRef.current = cameraActive;
   const [dictating, setDictating] = useState(false);
+  const [copiedCa, setCopiedCa] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [liveTokPerSec, setLiveTokPerSec] = useState(0);
 
@@ -296,36 +353,133 @@ export function App() {
       abortGenRef.current?.abort();
       speakMessageAbortRef.current?.abort();
       neuralVoiceRuntime.stopPlayback();
+      void visionRuntime.unload();
       void engineRef.current?.unload();
-      void unloadImageEngineRef.current?.();
+      void sdxsEngineRef.current?.unload();
+      void sdTurboEngineRef.current?.unload();
+      void musicRuntime.unload();
+      for (const u of createdObjectUrlsRef.current) {
+        URL.revokeObjectURL(u);
+      }
+      createdObjectUrlsRef.current = [];
     };
   }, []);
 
-  const registerImageUnload = useCallback((fn: (() => Promise<void>) | null) => {
-    unloadImageEngineRef.current = fn;
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (plusMenuRef.current && !plusMenuRef.current.contains(event.target as Node)) {
+        setPlusMenuOpen(false);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setPlusMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [plusMenuOpen]);
+
+  const stopCameraStream = useCallback(() => {
+    if (cameraStreamRef.current) {
+      for (const track of cameraStreamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      cameraStreamRef.current = null;
+    }
+    if (cameraVideoRef.current) {
+      cameraVideoRef.current.srcObject = null;
+    }
   }, []);
 
-  const handleBeforeLoadImageEngine = useCallback(async () => {
-    abortGenRef.current?.abort();
-    abortLoadRef.current?.abort();
-    await engineRef.current?.unload();
-    setLoadedModelId(null);
-    setLoadingModelId(null);
-    setLoadProgress(null);
-  }, []);
+  useEffect(() => {
+    if (!voiceActive || !cameraActive) {
+      stopCameraStream();
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error("Camera is not available in this browser.");
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: cameraFacing },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+          },
+          audio: false,
+        });
+        if (cancelled) {
+          for (const t of stream.getTracks()) t.stop();
+          return;
+        }
+        stopCameraStream();
+        cameraStreamRef.current = stream;
+        if (cameraVideoRef.current) {
+          cameraVideoRef.current.srcObject = stream;
+          void cameraVideoRef.current.play().catch(() => {});
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setCameraActive(false);
+          setRuntimeError(
+            err instanceof Error ? err.message : "Could not access camera.",
+          );
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      stopCameraStream();
+    };
+  }, [voiceActive, cameraActive, cameraFacing, stopCameraStream]);
 
-  function handleSelectMode(next: AppMode) {
-    setAppMode(next);
-    if (next === "image") {
-      setImageStudioMounted(true);
-      setModelPopoverOpen(false);
+  const unloadMediaEngines = useCallback(
+    async (keep?: "image-fast" | "image-quality" | "music" | "vision" | "llm") => {
+      const tasks: Promise<unknown>[] = [];
+      if (keep !== "llm") {
+        tasks.push(engineRef.current?.unload().catch(() => {}) ?? Promise.resolve());
+        setLoadedModelId(null);
+      }
+      if (keep !== "vision") {
+        tasks.push(visionRuntime.unload().catch(() => {}));
+      }
+      if (keep !== "image-fast") {
+        tasks.push(sdxsEngineRef.current?.unload().catch(() => {}) ?? Promise.resolve());
+      }
+      if (keep !== "image-quality") {
+        tasks.push(sdTurboEngineRef.current?.unload().catch(() => {}) ?? Promise.resolve());
+      }
+      if (keep !== "music") {
+        tasks.push(musicRuntime.unload().catch(() => {}));
+      }
+      await Promise.all(tasks);
+    },
+    [],
+  );
+
+  function handleSelectTool(next: ComposerTool) {
+    setComposerTool(next);
+    setPlusMenuOpen(false);
+    if (next !== "chat") {
       setVoiceActive(false);
+      setCameraActive(false);
       setVoiceSettingsOpen(false);
       setDictating(false);
     }
     if (isMobileViewport()) {
       setSidebarOpen(false);
     }
+    window.setTimeout(() => textareaRef.current?.focus(), 20);
   }
 
   const handleToggleSpeakMessage = useCallback(
@@ -454,7 +608,7 @@ export function App() {
 
     abortGenRef.current?.abort();
     abortLoadRef.current?.abort();
-    await unloadImageEngineRef.current?.();
+    await unloadMediaEngines("llm");
     const controller = new AbortController();
     abortLoadRef.current = controller;
 
@@ -541,7 +695,8 @@ export function App() {
   }
 
   function handleNewChat() {
-    setAppMode("chat");
+    setComposerTool("chat");
+    setPlusMenuOpen(false);
     setDictating(false);
     abortGenRef.current?.abort();
     setGenerating(false);
@@ -549,6 +704,7 @@ export function App() {
     setActiveChat(createChatThread(selectedModel.id));
     setPromptInput("");
     setAttachments([]);
+    setAttachedImage(null);
     if (isMobileViewport()) {
       setSidebarOpen(false);
     }
@@ -559,9 +715,22 @@ export function App() {
     if (!fileList || fileList.length === 0) return;
     setRuntimeError(null);
     const added: TextAttachment[] = [];
+    let nextImage: ImageAttachment | null = null;
     const rejected: string[] = [];
 
     for (const file of Array.from(fileList)) {
+      if (isAcceptedImageFile(file)) {
+        if (file.size > 12 * 1024 * 1024) {
+          rejected.push(`${file.name} (too large)`);
+          continue;
+        }
+        try {
+          nextImage = await readImageFileAttachment(file);
+        } catch {
+          rejected.push(file.name);
+        }
+        continue;
+      }
       if (!isAcceptedTextFilename(file.name)) {
         rejected.push(file.name);
         continue;
@@ -587,16 +756,40 @@ export function App() {
       }
     }
 
+    if (nextImage) {
+      setAttachedImage(nextImage);
+      setComposerTool("chat");
+    }
     if (added.length > 0) {
       setAttachments((prev) => [...prev, ...added].slice(0, 6));
     }
     if (rejected.length > 0) {
       setRuntimeError(
-        `Skipped unsupported or oversized files: ${rejected.join(", ")}. Attach text or code files under 512 KiB.`,
+        `Skipped unsupported or oversized files: ${rejected.join(", ")}. Attach images, text, or code files.`,
       );
     }
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
+    }
+  }
+
+  function handlePasteImage(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          event.preventDefault();
+          void readImageFileAttachment(file)
+            .then((img) => {
+              setAttachedImage(img);
+              setComposerTool("chat");
+            })
+            .catch(() => setRuntimeError("Could not read pasted image."));
+          return;
+        }
+      }
     }
   }
 
@@ -626,7 +819,7 @@ export function App() {
   function handleSelectChat(chatId: string) {
     const found = chats.find((c) => c.id === chatId);
     if (!found) return;
-    setAppMode("chat");
+    setComposerTool("chat");
     abortGenRef.current?.abort();
     setGenerating(false);
     setRuntimeError(null);
@@ -675,6 +868,130 @@ export function App() {
     if (!text) return null;
 
     setRuntimeError(null);
+
+    // If Live Camera is on (or an image is staged), grab a fresh frame and run offline LFM2-VL Vision!
+    const liveFrame =
+      cameraActiveRef.current && cameraVideoRef.current
+        ? captureVideoFrameToDataUrl(cameraVideoRef.current, 512)
+        : null;
+    const visionImageUrl = liveFrame?.dataUrl ?? attachedImage?.dataUrl ?? null;
+    const visionImageName = liveFrame ? "Live camera frame" : attachedImage?.name;
+
+    if (visionImageUrl) {
+      if (!liveFrame && attachedImage) setAttachedImage(null);
+      const now = Date.now();
+      const userMsg: ChatMessage = {
+        id: `u-${now}`,
+        role: "user",
+        content: text,
+        imageDataUrl: visionImageUrl,
+        imageName: visionImageName,
+        createdAt: now,
+      };
+      const assistantId = `a-${now + 1}`;
+      const modelName = LFM2_VL_MODEL.shortName;
+      const placeholder: ChatMessage = {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        isStreaming: true,
+        createdAt: now + 1,
+        modelName,
+      };
+
+      commitActiveThread((prev) => ({
+        ...prev,
+        title: prev.messages.length === 0 ? deriveChatTitle(text) : prev.title,
+        updatedAt: now,
+        messages: [...prev.messages, userMsg, placeholder],
+      }));
+
+      setGenerating(true);
+      setLiveTokPerSec(0);
+      try {
+        await unloadMediaEngines("vision");
+        const result = await visionRuntime.describeImage({
+          imageDataUrl: visionImageUrl,
+          prompt: text,
+          systemPrompt: VOICE_SYSTEM_PROMPT,
+          maxPatches: 384,
+          maxNewTokens: 140,
+          temperature: 0.15,
+          signal,
+          runtime: {
+            primaryGateway: settings.primaryGateway,
+            fallbackGateway: settings.fallbackGateway,
+            preferLocal: isLocalPreview,
+            strictSha256: settings.strictSha256,
+            onProgress: (ev) => {
+              if (!signal.aborted) {
+                setLoadingModelId(ev.phase === "ready" ? null : LFM2_VL_MODEL.id);
+                setLoadProgress(
+                  ev.phase === "ready"
+                    ? null
+                    : {
+                        phase: ev.phase === "checking" ? "probing" : ev.phase,
+                        loaded: ev.loaded,
+                        total: ev.total,
+                        message: ev.message,
+                      },
+                );
+              }
+            },
+          },
+          onToken: (update) => {
+            setLiveTokPerSec(update.liveTokPerSec);
+            onStreamingText?.(update.text);
+            commitActiveThread((prev) => ({
+              ...prev,
+              updatedAt: Date.now(),
+              messages: prev.messages.map((item) =>
+                item.id === assistantId
+                  ? { ...item, content: update.text, isStreaming: true }
+                  : item,
+              ),
+            }));
+          },
+        });
+
+        setLoadingModelId(null);
+        setLoadProgress(null);
+        const finalText =
+          result.text.trim() ||
+          (result.aborted ? "(Stopped)" : "I could not make out details from that image.");
+
+        commitActiveThread((prev) => ({
+          ...prev,
+          updatedAt: Date.now(),
+          messages: prev.messages.map((item) =>
+            item.id === assistantId
+              ? {
+                  ...item,
+                  content: finalText,
+                  isStreaming: false,
+                  tokenCount: result.tokenCount,
+                  tokensPerSecond: result.tokensPerSecond,
+                }
+              : item,
+          ),
+        }));
+        setLiveTokPerSec(result.tokensPerSecond);
+
+        if (result.aborted) return null;
+        return {
+          replyText: finalText,
+          tokensPerSecond: result.tokensPerSecond,
+          modelName,
+        };
+      } catch (error) {
+        setLoadingModelId(null);
+        setLoadProgress(null);
+        preserveOrDropFailedMessage(assistantId);
+        throw error;
+      } finally {
+        setGenerating(false);
+      }
+    }
 
     let targetModel = loadedModel;
     if (!targetModel || !engineRef.current?.isLoaded()) {
@@ -789,18 +1106,489 @@ export function App() {
     }
   }
 
-  async function handleSendPrompt(overridePrompt?: string) {
+  async function runInlineImageTurn(promptText: string, overrideModelId?: ImageModelId) {
+    const cleanPrompt = promptText.trim();
+    if (!cleanPrompt || generating) return;
+
+    const chosenModelId = overrideModelId ?? imageModelId;
+    const useTurbo = chosenModelId === "sd-turbo-4step" && isLocalPreview;
+    const modelMeta = useTurbo ? SD_TURBO_IMAGE_MODEL : SDXS_IMAGE_MODEL;
+
+    setRuntimeError(null);
+    stickToBottomRef.current = true;
+    setShowScrollDown(false);
+
+    const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: `u-${now}`,
+      role: "user",
+      content: cleanPrompt,
+      createdAt: now,
+    };
+    const assistantId = `a-${now + 1}`;
+    const placeholder: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      isStreaming: true,
+      createdAt: now + 1,
+      modelName: modelMeta.shortName,
+      mediaProgress: {
+        kind: "image",
+        label: `Preparing ${modelMeta.shortName}...`,
+        percent: 8,
+      },
+    };
+
+    commitActiveThread((prev) => ({
+      ...prev,
+      title: prev.messages.length === 0 ? deriveChatTitle(cleanPrompt) : prev.title,
+      updatedAt: now,
+      messages: [...prev.messages, userMsg, placeholder],
+    }));
+
+    setGenerating(true);
+    setLiveTokPerSec(0);
+    const controller = new AbortController();
+    abortGenRef.current = controller;
+
+    let elapsedTimer: number | null = null;
+    try {
+      await unloadMediaEngines(useTurbo ? "image-quality" : "image-fast");
+      if (controller.signal.aborted) return;
+
+      const engine = useTurbo
+        ? (sdTurboEngineRef.current ??
+            (sdTurboEngineRef.current = new (await import("./sd-turbo-engine.ts")).SdTurboImageEngine()))
+        : (sdxsEngineRef.current ??
+            (sdxsEngineRef.current = new (await import("./sdxs-engine.ts")).SdxsImageEngine()));
+
+      const updateProgress = (label: string, percent: number, detail?: string) => {
+        if (controller.signal.aborted) return;
+        commitActiveThread((prev) => ({
+          ...prev,
+          messages: prev.messages.map((item) =>
+            item.id === assistantId
+              ? { ...item, mediaProgress: { kind: "image", label, percent, detail } }
+              : item,
+          ),
+        }));
+      };
+
+      if (!engine.isLoaded()) {
+        await engine.load({
+          primaryGateway: settings.primaryGateway,
+          fallbackGateway: settings.fallbackGateway,
+          preferLocal: isLocalPreview,
+          strictSha256: settings.strictSha256,
+          signal: controller.signal,
+          onProgress: (ev) => {
+            const pct = ev.total > 0 ? Math.min(95, Math.round((ev.loaded / ev.total) * 100)) : 20;
+            const detail = ev.total > 0 ? `${formatBytes(ev.loaded)} / ${formatBytes(ev.total)}` : undefined;
+            updateProgress(ev.message, pct, detail);
+          },
+        });
+      }
+      if (controller.signal.aborted) return;
+
+      const genStart = performance.now();
+      updateProgress(`Generating 512x512 (${modelMeta.steps}-step)...`, 60);
+      elapsedTimer = window.setInterval(() => {
+        const ms = Math.round(performance.now() - genStart);
+        updateProgress(`Generating 512x512 (${modelMeta.steps}-step)...`, 80, `${ms} ms`);
+      }, 100);
+
+      const seed = randomMediaSeed();
+      const result = await engine.generate({
+        prompt: cleanPrompt,
+        seed,
+        primaryGateway: settings.primaryGateway,
+        fallbackGateway: settings.fallbackGateway,
+        preferLocal: isLocalPreview,
+        strictSha256: settings.strictSha256,
+        signal: controller.signal,
+      });
+
+      if (elapsedTimer !== null) {
+        window.clearInterval(elapsedTimer);
+        elapsedTimer = null;
+      }
+      if (controller.signal.aborted) return;
+
+      const objectUrl = URL.createObjectURL(result.blob);
+      createdObjectUrlsRef.current.push(objectUrl);
+
+      const payload: GeneratedImagePayload = {
+        id: `img-${Date.now()}-${result.seed}`,
+        prompt: result.prompt,
+        seed: result.seed,
+        modelId: useTurbo ? "sd-turbo-4step" : "sdxs-512",
+        backend: result.backend,
+        elapsedMs: result.elapsedMs,
+        blob: result.blob,
+        objectUrl,
+      };
+
+      commitActiveThread((prev) => ({
+        ...prev,
+        updatedAt: Date.now(),
+        messages: prev.messages.map((item) =>
+          item.id === assistantId
+            ? {
+                ...item,
+                isStreaming: false,
+                mediaProgress: undefined,
+                generatedImage: payload,
+              }
+            : item,
+        ),
+      }));
+    } catch (error) {
+      if (elapsedTimer !== null) {
+        window.clearInterval(elapsedTimer);
+        elapsedTimer = null;
+      }
+      if (!controller.signal.aborted) {
+        setRuntimeError(
+          error instanceof Error ? error.message : "Could not generate image locally.",
+        );
+      }
+      commitActiveThread((prev) => ({
+        ...prev,
+        messages: prev.messages.filter((item) => item.id !== assistantId),
+      }));
+    } finally {
+      if (elapsedTimer !== null) window.clearInterval(elapsedTimer);
+      setGenerating(false);
+    }
+  }
+
+  async function runInlineMusicTurn(promptText: string, overrideDurationSec?: number) {
+    const cleanPrompt = promptText.trim();
+    if (!cleanPrompt || generating) return;
+
+    const durSec = overrideDurationSec ?? musicDurationSec;
+
+    setRuntimeError(null);
+    stickToBottomRef.current = true;
+    setShowScrollDown(false);
+
+    const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: `u-${now}`,
+      role: "user",
+      content: cleanPrompt,
+      createdAt: now,
+    };
+    const assistantId = `a-${now + 1}`;
+    const placeholder: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      isStreaming: true,
+      createdAt: now + 1,
+      modelName: MUSICGEN_SMALL_MODEL.shortName,
+      mediaProgress: {
+        kind: "music",
+        label: "Preparing MusicGen Small...",
+        percent: 6,
+      },
+    };
+
+    commitActiveThread((prev) => ({
+      ...prev,
+      title: prev.messages.length === 0 ? deriveChatTitle(cleanPrompt) : prev.title,
+      updatedAt: now,
+      messages: [...prev.messages, userMsg, placeholder],
+    }));
+
+    setGenerating(true);
+    setLiveTokPerSec(0);
+    const controller = new AbortController();
+    abortGenRef.current = controller;
+
+    try {
+      await unloadMediaEngines("music");
+      if (controller.signal.aborted) return;
+
+      const seed = randomMediaSeed();
+      const result = await musicRuntime.generateTrack({
+        prompt: cleanPrompt,
+        durationSec: durSec,
+        seed,
+        signal: controller.signal,
+        runtime: {
+          primaryGateway: settings.primaryGateway,
+          fallbackGateway: settings.fallbackGateway,
+          preferLocal: isLocalPreview,
+          strictSha256: settings.strictSha256,
+          onProgress: (ev) => {
+            if (controller.signal.aborted) return;
+            const pct = ev.total > 0 ? Math.min(100, Math.round((ev.loaded / ev.total) * 100)) : 12;
+            const detail =
+              ev.total > 0
+                ? ev.phase === "generating"
+                  ? `${ev.loaded} / ${ev.total} (${pct}%)`
+                  : `${formatBytes(ev.loaded)} / ${formatBytes(ev.total)}`
+                : undefined;
+            commitActiveThread((prev) => ({
+              ...prev,
+              messages: prev.messages.map((item) =>
+                item.id === assistantId
+                  ? { ...item, mediaProgress: { kind: "music", label: ev.message, percent: pct, detail } }
+                  : item,
+              ),
+            }));
+          },
+        },
+      });
+      if (controller.signal.aborted) return;
+
+      const objectUrl = URL.createObjectURL(result.wavBlob);
+      createdObjectUrlsRef.current.push(objectUrl);
+
+      const payload: GeneratedAudioPayload = {
+        id: `mus-${Date.now()}-${result.seed}`,
+        prompt: cleanPrompt,
+        seed: result.seed,
+        durationSec: result.durationSec,
+        elapsedMs: result.elapsedMs,
+        backend: result.backend,
+        blob: result.wavBlob,
+        objectUrl,
+        peaks: result.peaks,
+      };
+
+      commitActiveThread((prev) => ({
+        ...prev,
+        updatedAt: Date.now(),
+        messages: prev.messages.map((item) =>
+          item.id === assistantId
+            ? {
+                ...item,
+                isStreaming: false,
+                mediaProgress: undefined,
+                generatedAudio: payload,
+              }
+            : item,
+        ),
+      }));
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setRuntimeError(
+          error instanceof Error ? error.message : "Could not generate music locally.",
+        );
+      }
+      commitActiveThread((prev) => ({
+        ...prev,
+        messages: prev.messages.filter((item) => item.id !== assistantId),
+      }));
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  function handleMarkMediaInscribed(messageId: string, record: InscribedMediaRecord) {
+    commitActiveThread((prev) => ({
+      ...prev,
+      messages: prev.messages.map((msg) => {
+        if (msg.id !== messageId) return msg;
+        if (msg.generatedImage) {
+          return { ...msg, generatedImage: { ...msg.generatedImage, inscription: record } };
+        }
+        if (msg.generatedAudio) {
+          return { ...msg, generatedAudio: { ...msg.generatedAudio, inscription: record } };
+        }
+        return msg;
+      }),
+    }));
+    setInscribeModalState((prev) =>
+      prev && prev.messageId === messageId
+        ? { ...prev, item: { ...prev.item, inscription: record } }
+        : prev,
+    );
+  }
+
+  async function handleSendPrompt(overridePrompt?: string, overrideTool?: ComposerTool) {
     const text = (overridePrompt ?? promptInput).trim();
     const activeFiles = overridePrompt ? [] : attachments;
-    if ((!text && activeFiles.length === 0) || generating) return;
+    const activeImage = overridePrompt ? null : attachedImage;
+    if ((!text && activeFiles.length === 0 && !activeImage) || generating) return;
 
     if (dictating) {
       setDictating(false);
+    }
+    setPlusMenuOpen(false);
+
+    // Inline Image / Music routing (slash commands always win, then active tool pill, then natural prompt).
+    if (!activeImage && activeFiles.length === 0) {
+      const slashDetected = /^\/(?:img|image|draw|music|song|beat|audio)\b/i.test(text)
+        ? detectInlineToolIntent(text)
+        : null;
+      if (slashDetected) {
+        if (!overridePrompt) setPromptInput("");
+        setComposerTool("chat");
+        if (slashDetected.tool === "image") {
+          await runInlineImageTurn(slashDetected.cleanPrompt);
+        } else {
+          await runInlineMusicTurn(slashDetected.cleanPrompt);
+        }
+        return;
+      }
+      const explicitTool = overrideTool ?? composerTool;
+      if (explicitTool === "image") {
+        if (!overridePrompt) setPromptInput("");
+        setComposerTool("chat");
+        await runInlineImageTurn(text);
+        return;
+      }
+      if (explicitTool === "music") {
+        if (!overridePrompt) setPromptInput("");
+        setComposerTool("chat");
+        await runInlineMusicTurn(text);
+        return;
+      }
+      const detected = detectInlineToolIntent(text);
+      if (detected) {
+        if (!overridePrompt) setPromptInput("");
+        setComposerTool("chat");
+        if (detected.tool === "image") {
+          await runInlineImageTurn(detected.cleanPrompt);
+        } else {
+          await runInlineMusicTurn(detected.cleanPrompt);
+        }
+        return;
+      }
     }
 
     setRuntimeError(null);
     stickToBottomRef.current = true;
     setShowScrollDown(false);
+
+    // Offline Vision route: when an image is attached, run local LFM2-VL 450M seamlessly.
+    if (activeImage) {
+      const displayPrompt = text || "What is in this image?";
+      const visionPrompt = buildPromptWithAttachments(
+        displayPrompt,
+        activeFiles,
+        settings.contextSize,
+      );
+      if (!overridePrompt) {
+        setPromptInput("");
+        setAttachments([]);
+        setAttachedImage(null);
+      }
+
+      const now = Date.now();
+      const userMsg: ChatMessage = {
+        id: `u-${now}`,
+        role: "user",
+        content: displayPrompt,
+        imageDataUrl: activeImage.dataUrl,
+        imageName: activeImage.name,
+        attachmentNames: activeFiles.length > 0 ? activeFiles.map((f) => f.name) : undefined,
+        createdAt: now,
+      };
+      const assistantId = `a-${now + 1}`;
+      const placeholder: ChatMessage = {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        isStreaming: true,
+        createdAt: now + 1,
+        modelName: LFM2_VL_MODEL.shortName,
+      };
+
+      commitActiveThread((prev) => ({
+        ...prev,
+        title: prev.messages.length === 0 ? deriveChatTitle(displayPrompt) : prev.title,
+        updatedAt: now,
+        messages: [...prev.messages, userMsg, placeholder],
+      }));
+
+      setGenerating(true);
+      setLiveTokPerSec(0);
+      const controller = new AbortController();
+      abortGenRef.current = controller;
+
+      try {
+        await unloadMediaEngines("vision");
+        const result = await visionRuntime.describeImage({
+          imageDataUrl: activeImage.dataUrl,
+          prompt: visionPrompt,
+          maxPatches: 576,
+          maxNewTokens: Math.min(settings.maxTokens, 320),
+          temperature: Math.min(settings.temperature, 0.25),
+          signal: controller.signal,
+          runtime: {
+            primaryGateway: settings.primaryGateway,
+            fallbackGateway: settings.fallbackGateway,
+            preferLocal: isLocalPreview,
+            strictSha256: settings.strictSha256,
+            onProgress: (ev) => {
+              if (!controller.signal.aborted) {
+                setLoadingModelId(ev.phase === "ready" ? null : LFM2_VL_MODEL.id);
+                setLoadProgress(
+                  ev.phase === "ready"
+                    ? null
+                    : {
+                        phase: ev.phase === "checking" ? "probing" : ev.phase,
+                        loaded: ev.loaded,
+                        total: ev.total,
+                        message: ev.message,
+                      },
+                );
+              }
+            },
+          },
+          onToken: (update) => {
+            setLiveTokPerSec(update.liveTokPerSec);
+            commitActiveThread((prev) => ({
+              ...prev,
+              updatedAt: Date.now(),
+              messages: prev.messages.map((item) =>
+                item.id === assistantId
+                  ? { ...item, content: update.text, isStreaming: true }
+                  : item,
+              ),
+            }));
+          },
+        });
+
+        setLoadingModelId(null);
+        setLoadProgress(null);
+        commitActiveThread((prev) => ({
+          ...prev,
+          updatedAt: Date.now(),
+          messages: prev.messages.map((item) =>
+            item.id === assistantId
+              ? {
+                  ...item,
+                  content:
+                    result.text ||
+                    (result.aborted ? "(Stopped)" : "No response generated. Try asking again."),
+                  isStreaming: false,
+                  tokenCount: result.tokenCount,
+                  tokensPerSecond: result.tokensPerSecond,
+                }
+              : item,
+          ),
+        }));
+        setLiveTokPerSec(result.tokensPerSecond);
+      } catch (error) {
+        setLoadingModelId(null);
+        setLoadProgress(null);
+        if (!controller.signal.aborted) {
+          setRuntimeError(
+            error instanceof Error ? error.message : "Vision inference failed.",
+          );
+        }
+        preserveOrDropFailedMessage(assistantId);
+      } finally {
+        setGenerating(false);
+      }
+      return;
+    }
 
     // Ensure a model is loaded before generating
     let targetModel = loadedModel;
@@ -956,8 +1744,14 @@ export function App() {
   });
 
   function handleEndVoice() {
+    setCameraActive(false);
     setVoiceActive(false);
     setVoiceSettingsOpen(false);
+  }
+
+  function handleSnapCameraInVoice() {
+    if (!voiceActive || !cameraActive || generating) return;
+    voice.submitTypedVoicePrompt("What do you see right now?");
   }
 
   function submitComposer() {
@@ -994,7 +1788,8 @@ export function App() {
   const currentModel = loadedModel ?? selectedModel;
   const activePickerLabel = getModelShortName(currentModel);
   const currentSupportsThinking = Boolean(currentModel.supportsThinking);
-  const canSend = promptInput.trim().length > 0 || attachments.length > 0;
+  const canSend =
+    promptInput.trim().length > 0 || attachments.length > 0 || Boolean(attachedImage);
 
   return (
     <div
@@ -1010,8 +1805,8 @@ export function App() {
       <Sidebar
         chats={chats}
         activeChatId={activeChat.id}
-        appMode={appMode}
-        onSelectMode={handleSelectMode}
+        composerTool={composerTool}
+        onSelectTool={handleSelectTool}
         onNewChat={handleNewChat}
         onSelectChat={handleSelectChat}
         onRenameChat={handleRenameChat}
@@ -1037,6 +1832,35 @@ export function App() {
               <ArrowUpRightIcon size={12} />
             </span>
           </a>
+          <span className="fm-banner-sep" aria-hidden="true">·</span>
+          <span className="fm-banner-token">
+            <button
+              type="button"
+              className="fm-banner-ca"
+              title="Copy contract address: 9vv3fTog9tHyUV14QyxoRf1zT8WaerH7pLfCbYj6pump"
+              onClick={() => {
+                void navigator.clipboard
+                  ?.writeText("9vv3fTog9tHyUV14QyxoRf1zT8WaerH7pLfCbYj6pump")
+                  .then(() => {
+                    setCopiedCa(true);
+                    window.setTimeout(() => setCopiedCa(false), 1800);
+                  })
+                  .catch(() => {});
+              }}
+            >
+              <span>{copiedCa ? "Copied CA" : "CA: 9vv3f...pump"}</span>
+              {copiedCa ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+            </button>
+            <a
+              className="fm-banner-pump"
+              href="https://pump.fun/coin/9vv3fTog9tHyUV14QyxoRf1zT8WaerH7pLfCbYj6pump"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>View on Pump</span>
+              <ArrowUpRightIcon size={12} />
+            </a>
+          </span>
         </div>
 
         <header className="top-bar">
@@ -1050,105 +1874,57 @@ export function App() {
             >
               <PanelLeftIcon size={19} />
             </button>
-            {appMode === "chat" ? (
-              <>
-                <button
-                  type="button"
-                  className="icon-btn sidebar-open-btn new-chat-top-btn"
-                  title="New chat"
-                  aria-label="New chat"
-                  onClick={handleNewChat}
-                >
-                  <SquarePenIcon size={19} />
-                </button>
+            <button
+              type="button"
+              className="icon-btn sidebar-open-btn new-chat-top-btn"
+              title="New chat"
+              aria-label="New chat"
+              onClick={handleNewChat}
+            >
+              <SquarePenIcon size={19} />
+            </button>
 
-                <div className="model-picker-wrap">
-                  <button
-                    type="button"
-                    className="model-picker-btn"
-                    data-model-picker-trigger="true"
-                    aria-expanded={modelPopoverOpen}
-                    aria-haspopup="dialog"
-                    aria-label="Choose model"
-                    onClick={() => setModelPopoverOpen((prev) => !prev)}
-                  >
-                    <span className="model-name">{activePickerLabel}</span>
-                    {loadingModelId ? (
-                      <span className="model-dot loading" aria-label="Loading" />
-                    ) : loadedModel ? (
-                      <span className="model-dot ready" aria-label="Loaded" />
-                    ) : null}
-                    <ChevronDownIcon size={15} className="model-picker-chevron" />
-                  </button>
-
-                  <ModelPopover
-                    open={modelPopoverOpen}
-                    onClose={() => setModelPopoverOpen(false)}
-                    verifiedModels={verified}
-                    communityModels={community}
-                    directModel={directModel}
-                    selectedModelId={selectedModel.id}
-                    loadedModelId={loadedModelId}
-                    loadingModelId={loadingModelId}
-                    loadProgressPct={progressPct}
-                    gateway={settings.primaryGateway}
-                    boardStatus={boardStatus}
-                    syncingBoard={syncingBoard}
-                    onSyncBoard={() => void runBoardSync()}
-                    onSelectAndLoad={requestLoadModel}
-                    onSelectDirectSig={handleSelectDirectSig}
-                  />
-                </div>
-              </>
-            ) : (
-              <div className="image-header-pill" data-testid="image-header-model">
-                <span className="model-name">{SDXS_IMAGE_MODEL.shortName}</span>
-                {imageStatus.loading || imageStatus.generating ? (
-                  <span className="model-dot loading" aria-label="Working" />
-                ) : imageStatus.loaded ? (
+            <div className="model-picker-wrap">
+              <button
+                type="button"
+                className="model-picker-btn"
+                data-model-picker-trigger="true"
+                aria-expanded={modelPopoverOpen}
+                aria-haspopup="dialog"
+                aria-label="Choose model"
+                onClick={() => setModelPopoverOpen((prev) => !prev)}
+              >
+                <span className="model-name">{activePickerLabel}</span>
+                {loadingModelId ? (
+                  <span className="model-dot loading" aria-label="Loading" />
+                ) : loadedModel ? (
                   <span className="model-dot ready" aria-label="Loaded" />
                 ) : null}
-                {imageStatus.backend ? (
-                  <span className="model-badge image-header-backend">
-                    {imageStatus.backend === "webgpu" ? "WebGPU" : "WASM"}
-                  </span>
-                ) : null}
-              </div>
-            )}
+                <ChevronDownIcon size={15} className="model-picker-chevron" />
+              </button>
+
+              <ModelPopover
+                open={modelPopoverOpen}
+                onClose={() => setModelPopoverOpen(false)}
+                verifiedModels={verified}
+                communityModels={community}
+                directModel={directModel}
+                selectedModelId={selectedModel.id}
+                loadedModelId={loadedModelId}
+                loadingModelId={loadingModelId}
+                loadProgressPct={progressPct}
+                gateway={settings.primaryGateway}
+                boardStatus={boardStatus}
+                syncingBoard={syncingBoard}
+                onSyncBoard={() => void runBoardSync()}
+                onSelectAndLoad={requestLoadModel}
+                onSelectDirectSig={handleSelectDirectSig}
+              />
+            </div>
           </div>
 
           <div className="top-bar-right">
-            <div
-              className="segmented-control mode-switch"
-              role="tablist"
-              aria-label="App mode"
-              data-testid="mode-switch"
-            >
-              <button
-                type="button"
-                role="tab"
-                className="seg-btn"
-                aria-selected={appMode === "chat"}
-                data-active={appMode === "chat" ? "true" : "false"}
-                data-testid="mode-btn-chat"
-                onClick={() => handleSelectMode("chat")}
-              >
-                Chat
-              </button>
-              <button
-                type="button"
-                role="tab"
-                className="seg-btn"
-                aria-selected={appMode === "image"}
-                data-active={appMode === "image" ? "true" : "false"}
-                data-testid="mode-btn-image"
-                onClick={() => handleSelectMode("image")}
-              >
-                Image
-              </button>
-            </div>
-
-            {appMode === "chat" && voiceActive ? (
+            {voiceActive ? (
               <div className="voice-settings-wrap">
                 <button
                   type="button"
@@ -1196,7 +1972,7 @@ export function App() {
           </div>
         </header>
 
-        <div className="chat-mode-shell" hidden={appMode !== "chat"}>
+        <div className="chat-mode-shell">
 
         {loadingModelId && loadProgress ? (
           <div className="load-strip" role="status" aria-live="polite">
@@ -1253,7 +2029,13 @@ export function App() {
               <div className="hero-mark" aria-hidden="true">
                 <WeightsMarkIcon size={54} />
               </div>
-              <h1 className="hero-heading">What can I help with?</h1>
+              <h1 className="hero-heading">
+                {composerTool === "image"
+                  ? "What would you like to create?"
+                  : composerTool === "music"
+                    ? "What would you like to compose?"
+                    : "What can I help with?"}
+              </h1>
               <p className="hero-subtitle">
                 {SITE_DOMAIN} · Permanent on-chain open weights
               </p>
@@ -1263,6 +2045,12 @@ export function App() {
               {(() => {
                 const items: React.ReactNode[] = [];
                 let lastAssistantModel: string | undefined;
+                const isInlineMediaModel = (name?: string) =>
+                  name === LFM2_VL_MODEL.shortName ||
+                  name === SDXS_IMAGE_MODEL.shortName ||
+                  name === SD_TURBO_IMAGE_MODEL.shortName ||
+                  name === MUSICGEN_SMALL_MODEL.shortName;
+
                 for (let i = 0; i < activeChat.messages.length; i += 1) {
                   const msg = activeChat.messages[i];
                   const nextMsg = activeChat.messages[i + 1];
@@ -1270,14 +2058,18 @@ export function App() {
                     msg.role === "user" &&
                     nextMsg?.role === "assistant" &&
                     nextMsg.modelName &&
+                    !isInlineMediaModel(nextMsg.modelName) &&
                     lastAssistantModel &&
+                    !isInlineMediaModel(lastAssistantModel) &&
                     nextMsg.modelName !== lastAssistantModel
                   ) {
                     items.push(renderModelSwitchDivider(`switch-${nextMsg.id}`, nextMsg.modelName));
                   } else if (
                     msg.role === "assistant" &&
                     msg.modelName &&
+                    !isInlineMediaModel(msg.modelName) &&
                     lastAssistantModel &&
+                    !isInlineMediaModel(lastAssistantModel) &&
                     msg.modelName !== lastAssistantModel &&
                     activeChat.messages[i - 1]?.role !== "user"
                   ) {
@@ -1288,10 +2080,16 @@ export function App() {
                       key={msg.id}
                       message={msg}
                       isSpeaking={speakingMessageId === msg.id}
+                      isBusy={generating}
                       onToggleSpeak={handleToggleSpeakMessage}
+                      onInscribeMedia={(messageId, item) =>
+                        setInscribeModalState({ messageId, item })
+                      }
+                      onRegenerateImage={(p) => void runInlineImageTurn(p)}
+                      onVariationAudio={(p) => void runInlineMusicTurn(p)}
                     />,
                   );
-                  if (msg.role === "assistant" && msg.modelName) {
+                  if (msg.role === "assistant" && msg.modelName && !isInlineMediaModel(msg.modelName)) {
                     lastAssistantModel = msg.modelName;
                   }
                 }
@@ -1299,6 +2097,7 @@ export function App() {
                 if (
                   !generating &&
                   lastAssistantModel &&
+                  !isInlineMediaModel(lastAssistantModel) &&
                   currentModelName &&
                   currentModelName !== lastAssistantModel
                 ) {
@@ -1314,7 +2113,7 @@ export function App() {
 
         <div
           className="composer-shell"
-          data-centered={appMode === "chat" && isEmptyChat && !voiceActive ? "true" : "false"}
+          data-centered={isEmptyChat && !voiceActive ? "true" : "false"}
         >
           {showScrollDown && !isEmptyChat && !voiceActive ? (
             <button
@@ -1336,19 +2135,52 @@ export function App() {
               interimText={voice.interimText}
               voiceError={voice.voiceError}
               loadProgress={voice.loadProgress}
+              cameraActive={cameraActive}
+              cameraVideoRef={cameraVideoRef}
+              onFlipCamera={() =>
+                setCameraFacing((prev) => (prev === "environment" ? "user" : "environment"))
+              }
+              onSnapCamera={handleSnapCameraInVoice}
               onOrbClick={voice.handleOrbClick}
             />
           ) : null}
 
           <form
             className="composer-card"
+            onDragOver={(event) => {
+              event.preventDefault();
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              if (event.dataTransfer?.files?.length) {
+                void handleAttachFiles(event.dataTransfer.files);
+              }
+            }}
             onSubmit={(event) => {
               event.preventDefault();
               submitComposer();
             }}
           >
-            {attachments.length > 0 ? (
+            {attachedImage || attachments.length > 0 ? (
               <div className="attachment-list" aria-label="Attached files">
+                {attachedImage ? (
+                  <span className="attachment-image-chip" data-testid="attached-image-chip">
+                    <img
+                      src={attachedImage.dataUrl}
+                      alt={attachedImage.name}
+                      className="attachment-image-thumb"
+                    />
+                    <button
+                      type="button"
+                      className="attachment-image-remove"
+                      title={`Remove ${attachedImage.name}`}
+                      aria-label={`Remove ${attachedImage.name}`}
+                      onClick={() => setAttachedImage(null)}
+                    >
+                      <CloseIcon size={11} />
+                    </button>
+                  </span>
+                ) : null}
                 {attachments.map((file) => (
                   <span key={file.id} className="attachment-chip">
                     <FileTextIcon size={13} />
@@ -1373,7 +2205,7 @@ export function App() {
               className="visually-hidden"
               multiple
               accept={ACCEPTED_FILE_INPUT}
-              aria-label="Attach text or code file"
+              aria-label="Attach photo, text, or code file"
               onChange={(event) => void handleAttachFiles(event.target.files)}
             />
 
@@ -1389,15 +2221,86 @@ export function App() {
               />
             ) : (
             <div className="composer-row">
-              <button
-                type="button"
-                className="composer-icon-btn composer-attach-btn"
-                title="Attach text or code file"
-                aria-label="Attach text or code file"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <PlusIcon size={20} />
-              </button>
+              <div ref={plusMenuRef} className="composer-plus-wrap">
+                <button
+                  type="button"
+                  className="composer-icon-btn composer-attach-btn"
+                  data-testid="btn-composer-plus"
+                  aria-expanded={plusMenuOpen}
+                  aria-haspopup="menu"
+                  title="Add photos, create image, or create music"
+                  aria-label="Add photos, create image, or create music"
+                  onClick={() => setPlusMenuOpen((prev) => !prev)}
+                >
+                  <PlusIcon size={20} />
+                </button>
+                {plusMenuOpen ? (
+                  <div className="composer-plus-menu" role="menu" data-testid="composer-plus-menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="composer-plus-item"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                    >
+                      <FileTextIcon size={16} />
+                      <span>Add photos &amp; files</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="composer-plus-item"
+                      data-active={composerTool === "image" ? "true" : "false"}
+                      data-testid="menu-tool-image"
+                      onClick={() => handleSelectTool("image")}
+                    >
+                      <ImageIcon size={16} />
+                      <span>Create image</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="composer-plus-item"
+                      data-active={composerTool === "music" ? "true" : "false"}
+                      data-testid="menu-tool-music"
+                      onClick={() => handleSelectTool("music")}
+                    >
+                      <MusicIcon size={16} />
+                      <span>Create music</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+
+              {composerTool === "image" && !voiceActive ? (
+                <span className="composer-tool-pill" data-testid="active-tool-image">
+                  <ImageIcon size={13} />
+                  <span>Image</span>
+                  <button
+                    type="button"
+                    className="composer-tool-clear"
+                    aria-label="Exit image tool"
+                    onClick={() => setComposerTool("chat")}
+                  >
+                    <CloseIcon size={11} />
+                  </button>
+                </span>
+              ) : composerTool === "music" && !voiceActive ? (
+                <span className="composer-tool-pill" data-testid="active-tool-music">
+                  <MusicIcon size={13} />
+                  <span>Music</span>
+                  <button
+                    type="button"
+                    className="composer-tool-clear"
+                    aria-label="Exit music tool"
+                    onClick={() => setComposerTool("chat")}
+                  >
+                    <CloseIcon size={11} />
+                  </button>
+                </span>
+              ) : null}
 
               <div className="growable-textarea" data-replicated-value={promptInput}>
                 <label htmlFor="prompt-input" className="visually-hidden">
@@ -1410,20 +2313,80 @@ export function App() {
                   rows={1}
                   value={promptInput}
                   onChange={(event) => setPromptInput(event.target.value)}
+                  onPaste={handlePasteImage}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.shiftKey) {
                       event.preventDefault();
                       submitComposer();
                     }
                   }}
-                  placeholder={voiceActive ? "Type" : "Ask anything"}
+                  placeholder={
+                    voiceActive
+                      ? cameraActive
+                        ? "Ask about what the camera sees..."
+                        : "Type"
+                      : attachedImage
+                        ? "Ask about this image..."
+                        : composerTool === "image"
+                          ? "Describe an image..."
+                          : composerTool === "music"
+                            ? "Describe a beat, melody, or mood..."
+                            : "Ask anything"
+                  }
                   autoComplete="off"
                   spellCheck
                 />
               </div>
 
               <div className="composer-tools-right">
-                {!voiceActive && currentSupportsThinking ? (
+                {!voiceActive &&
+                composerTool === "image" &&
+                (isLocalPreview ||
+                  SD_TURBO_IMAGE_MODEL.assets.every((asset) => Boolean(asset.sourceSig))) ? (
+                  <div className="music-duration-pills" role="group" aria-label="Image quality">
+                    <button
+                      type="button"
+                      className="music-dur-btn"
+                      data-active={imageModelId === "sdxs-512" ? "true" : "false"}
+                      data-testid="img-mode-fast"
+                      disabled={generating}
+                      title="SDXS-512 (1 step, 444 MiB)"
+                      onClick={() => setImageModelId("sdxs-512")}
+                    >
+                      Fast
+                    </button>
+                    <button
+                      type="button"
+                      className="music-dur-btn"
+                      data-active={imageModelId === "sd-turbo-4step" ? "true" : "false"}
+                      data-testid="img-mode-quality"
+                      disabled={generating}
+                      title="SD-Turbo (4 steps + Full VAE)"
+                      onClick={() => setImageModelId("sd-turbo-4step")}
+                    >
+                      Quality
+                    </button>
+                  </div>
+                ) : null}
+
+                {!voiceActive && composerTool === "music" ? (
+                  <div className="music-duration-pills" role="group" aria-label="Track length">
+                    {MUSIC_DURATIONS.map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        className="music-dur-btn"
+                        data-active={musicDurationSec === sec ? "true" : "false"}
+                        disabled={generating}
+                        onClick={() => setMusicDurationSec(sec)}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                {!voiceActive && composerTool === "chat" && currentSupportsThinking ? (
                   <button
                     type="button"
                     className="composer-chip"
@@ -1447,6 +2410,17 @@ export function App() {
 
                 {voiceActive ? (
                   <>
+                    <button
+                      type="button"
+                      className="composer-icon-btn voice-camera-toggle"
+                      data-active={cameraActive ? "true" : "false"}
+                      data-testid="btn-toggle-voice-camera"
+                      title={cameraActive ? "Turn off camera" : "Turn on live camera"}
+                      aria-label={cameraActive ? "Turn off camera" : "Turn on live camera"}
+                      onClick={() => setCameraActive((prev) => !prev)}
+                    >
+                      {cameraActive ? <CameraIcon size={18} /> : <CameraOffIcon size={18} />}
+                    </button>
                     <button
                       type="button"
                       className="composer-icon-btn voice-mic-toggle"
@@ -1514,7 +2488,7 @@ export function App() {
                       >
                         <ArrowUpIcon size={17} />
                       </button>
-                    ) : canVoiceMode ? (
+                    ) : canVoiceMode && composerTool === "chat" ? (
                       <button
                         type="button"
                         className="send-btn voice-primary-btn"
@@ -1545,7 +2519,7 @@ export function App() {
             )}
           </form>
 
-          {isEmptyChat && !voiceActive ? (
+          {isEmptyChat && !voiceActive && composerTool === "chat" ? (
             <div className="suggestion-pills" aria-label="Suggested prompts">
               {STARTER_CHIPS.map((chip) => (
                 <button
@@ -1553,11 +2527,12 @@ export function App() {
                   type="button"
                   className="suggestion-pill"
                   disabled={Boolean(loadingModelId) || generating}
-                  onClick={() => void handleSendPrompt(chip.prompt)}
+                  onClick={() => void handleSendPrompt(chip.prompt, chip.tool)}
                 >
                   {chip.icon === "sparkle" ? <SparkleIcon size={15} /> : null}
+                  {chip.icon === "image" ? <ImageIcon size={15} /> : null}
+                  {chip.icon === "music" ? <MusicIcon size={15} /> : null}
                   {chip.icon === "code" ? <CodeIcon size={15} /> : null}
-                  {chip.icon === "compass" ? <CompassIcon size={15} /> : null}
                   <span>{chip.label}</span>
                 </button>
               ))}
@@ -1577,30 +2552,20 @@ export function App() {
           </p>
         </div>
         </div>
-
-        {imageStudioMounted ? (
-          <Suspense
-            fallback={
-              <div className="image-studio-loading" hidden={appMode !== "image"}>
-                <span className="thinking-orb" aria-hidden="true" />
-                <span>Loading Image Studio...</span>
-              </div>
-            }
-          >
-            <ImageStudio
-              visible={appMode === "image"}
-              isLocalPreview={isLocalPreview}
-              primaryGateway={settings.primaryGateway}
-              fallbackGateway={settings.fallbackGateway}
-              solanaRpcUrl={settings.solanaRpcUrl}
-              strictSha256={settings.strictSha256}
-              onBeforeLoadEngine={handleBeforeLoadImageEngine}
-              registerUnload={registerImageUnload}
-              onStatusChange={setImageStatus}
-            />
-          </Suspense>
-        ) : null}
       </div>
+
+      {inscribeModalState ? (
+        <Suspense fallback={null}>
+          <InscribeModal
+            image={inscribeModalState.item}
+            defaultRpcUrl={settings.solanaRpcUrl}
+            onClose={() => setInscribeModalState(null)}
+            onInscribed={(_id, record) =>
+              handleMarkMediaInscribed(inscribeModalState.messageId, record)
+            }
+          />
+        </Suspense>
+      ) : null}
 
       <OomModal
         model={pendingOomModel}

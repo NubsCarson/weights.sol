@@ -557,7 +557,8 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding: 6px 14px;
   position: relative;
   background-color: var(--bg-sidebar);
@@ -568,6 +569,53 @@ textarea:focus-visible {
   text-align: center;
   flex-shrink: 0;
   z-index: 21;
+}
+
+.fm-banner-sep {
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.fm-banner-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fm-banner-ca {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.fm-banner-ca:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.fm-banner-pump {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-primary);
+  font-weight: 560;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.fm-banner-pump:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .fm-banner-link {
@@ -1623,12 +1671,30 @@ textarea:focus-visible {
 .composer-tools-right {
   display: flex;
   align-items: center;
+  min-height: 36px;
   gap: 6px;
   flex-shrink: 0;
 }
 
 /* 1:1 ChatGPT Inline Dictation Bar (X | live dotted waveform | Stop | Send) */
-.dictation-row {
+.dictation-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.dictation-preview {
+  padding: 2px 10px 0;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dictation-bar {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1636,44 +1702,44 @@ textarea:focus-visible {
   min-height: 36px;
 }
 
-.dictation-circle-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
-  border: 0;
-  background-color: var(--bg-active);
-  color: var(--text-primary);
+.dictation-cancel-btn,
+.dictation-done-btn {
+  width: 36px;
+  height: 36px;
   flex-shrink: 0;
-  transition: background-color 120ms ease, opacity 120ms ease;
 }
 
-.dictation-circle-btn:hover:not(:disabled) {
+.dictation-done-btn {
+  background-color: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.dictation-done-btn:hover:not(:disabled) {
   background-color: var(--border-strong);
 }
 
-.dictation-circle-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-.dictation-wave-wrap {
+.dictation-center {
   flex: 1 1 auto;
   min-width: 0;
-  height: 32px;
+  height: 36px;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
 }
 
-.dictation-canvas {
+.dictation-wave {
   width: 100%;
-  height: 30px;
+  height: 28px;
   display: block;
   color: var(--text-primary);
+}
+
+.dictation-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .dictation-transcribing {
@@ -3694,4 +3760,442 @@ textarea:focus-visible {
 .voice-speed-slider:focus-visible {
   outline: 2px solid var(--slider-fill-color);
   outline-offset: 3px;
+}
+
+/* === Vision Image Attachments & Live Camera Voice === */
+.attachment-image-chip {
+  position: relative;
+  display: inline-flex;
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  flex-shrink: 0;
+}
+
+.attachment-image-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.attachment-image-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.attachment-image-remove:hover {
+  background: rgba(0, 0, 0, 0.9);
+}
+
+.msg-user-image-wrap {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 6px;
+}
+
+.msg-user-image {
+  max-width: 240px;
+  max-height: 220px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  object-fit: cover;
+  display: block;
+}
+
+.voice-camera-card {
+  position: relative;
+  width: min(260px, 74vw);
+  aspect-ratio: 4 / 3;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: #0b0b0c;
+  margin-bottom: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+.voice-camera-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  cursor: pointer;
+}
+
+.voice-camera-live-pill {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #f4f4f5;
+  font-size: 11px;
+  font-weight: 500;
+  backdrop-filter: blur(6px);
+}
+
+.voice-camera-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #22c55e;
+}
+
+.voice-camera-flip-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(0, 0, 0, 0.62);
+  color: #f4f4f5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+}
+
+.voice-camera-flip-btn:hover {
+  background: rgba(0, 0, 0, 0.82);
+}
+
+.voice-camera-toggle[data-active="true"] {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+/* === Music Studio & Image Mode Pill === */
+.music-duration-pills {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.music-dur-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.music-dur-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.music-dur-btn[data-active="true"] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.music-track-list {
+  width: min(680px, 100%);
+  margin: 0 auto;
+  padding: 20px 16px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.music-track-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.music-track-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.music-play-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--text-primary);
+  color: #111111;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.music-play-btn svg {
+  fill: currentColor;
+}
+
+.music-play-btn:hover {
+  opacity: 0.9;
+}
+
+.music-track-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.music-track-prompt {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.music-track-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.music-waveform {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px;
+}
+
+.music-wave-bar {
+  flex: 1;
+  min-height: 4px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background-color 120ms ease;
+}
+
+.music-wave-bar[data-filled="true"] {
+  background: var(--text-primary);
+}
+
+.music-track-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inscribe-preview-audio {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+}
+
+/* === Unified ChatGPT Inline Composer Tools & Media Bubbles === */
+.composer-plus-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.composer-plus-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  min-width: 210px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 40;
+}
+
+.composer-plus-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-plus-item:hover,
+.composer-plus-item[data-active="true"] {
+  background: var(--bg-hover);
+}
+
+.composer-tool-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  margin-bottom: 3px;
+  padding: 0 6px 0 10px;
+  border-radius: 999px;
+  background: rgba(96, 165, 250, 0.14);
+  color: #93c5fd;
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.composer-tool-pill svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.composer-tool-clear {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.composer-tool-clear:hover {
+  background: rgba(96, 165, 250, 0.22);
+}
+
+.inline-progress-card {
+  width: min(380px, 100%);
+  padding: 13px 15px;
+  border-radius: 16px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.inline-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.inline-progress-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inline-progress-detail {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.inline-media-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.inline-image-frame {
+  width: min(380px, 100%);
+  aspect-ratio: 1 / 1;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.inline-image-output {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.inline-audio-card {
+  width: min(440px, 100%);
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.inline-audio-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.inline-audio-wave {
+  flex: 1;
+  height: 36px;
+}
+
+.inline-audio-dur {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.inline-media-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }

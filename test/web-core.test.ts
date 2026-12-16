@@ -2064,7 +2064,7 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     // Static source import check (always enforced, even before vite build).
     const eagerFiles = [
       "src/App.tsx",
-      "src/components/ImageStudio.tsx",
+      "src/components/MessageView.tsx",
       "src/components/InscribeModal.tsx",
       "src/solana-wallets.ts",
     ];
@@ -2082,20 +2082,26 @@ describe("IQ profile inscription and Solana wallet layer", () => {
       .split("\n")
       .filter((line) => /^\s*import\s+(?!type\b)/.test(line))
       .join("\n");
-    expect(appStaticImports).not.toMatch(/ImageStudio|sdxs-engine|sdxs-stage-worker|onnx-stream-split/);
+    expect(appStaticImports).not.toMatch(/ImageStudio|MusicStudio|sdxs-engine|sd-turbo-engine|sdxs-stage-worker|onnx-stream-split/);
 
     // Built bundle verification when dist/assets exists.
     const assetsDir = path.join(rootDir, "dist", "assets");
     if (fs.existsSync(assetsDir)) {
       const files = fs.readdirSync(assetsDir);
       const indexChunks = files.filter((f) => /^index-.*\.js$/.test(f));
-      const imageStudioChunks = files.filter((f) => /^ImageStudio-.*\.js$/.test(f));
+      const sdxsEngineChunks = files.filter((f) => /^sdxs-engine-.*\.js$/.test(f));
+      const sdTurboEngineChunks = files.filter((f) => /^sd-turbo-engine-.*\.js$/.test(f));
       const inscribeModalChunks = files.filter((f) => /^InscribeModal-.*\.js$/.test(f));
       const stageWorkerChunks = files.filter((f) => /^sdxs-stage-worker-.*\.js$/.test(f));
+      const visionWorkerChunks = files.filter((f) => /^vision-worker-.*\.js$/.test(f));
+      const musicWorkerChunks = files.filter((f) => /^music-worker-.*\.js$/.test(f));
       expect(indexChunks.length).toBeGreaterThan(0);
-      expect(imageStudioChunks.length).toBeGreaterThan(0);
+      expect(sdxsEngineChunks.length).toBeGreaterThan(0);
+      expect(sdTurboEngineChunks.length).toBeGreaterThan(0);
       expect(inscribeModalChunks.length).toBeGreaterThan(0);
       expect(stageWorkerChunks.length).toBeGreaterThan(0);
+      expect(visionWorkerChunks.length).toBeGreaterThan(0);
+      expect(musicWorkerChunks.length).toBeGreaterThan(0);
 
       for (const file of indexChunks) {
         const content = fs.readFileSync(path.join(assetsDir, file), "utf8");
@@ -2109,7 +2115,7 @@ describe("IQ profile inscription and Solana wallet layer", () => {
         expect(content).not.toContain("vendor-buffer");
       }
 
-      for (const file of [...indexChunks, ...imageStudioChunks, ...inscribeModalChunks]) {
+      for (const file of [...indexChunks, ...sdxsEngineChunks, ...sdTurboEngineChunks, ...inscribeModalChunks]) {
         const content = fs.readFileSync(path.join(assetsDir, file), "utf8");
         expect(content).not.toContain("@solana/web3.js");
         expect(content).not.toContain("iq6900-codein-feed-v1");
