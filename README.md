@@ -35,15 +35,6 @@ Everything lives in one unified ChatGPT-style composer:
 
 ## How It Works
 
-```mermaid
-flowchart LR
-    SOL["Solana Mainnet (txv1)<br/>3.40 GiB Weights + WASM + UI"] --> GW["Any Stateless IQ Gateway<br/>HTTP 206 Byte Ranges"]
-    FM["Forever Magnet PDA<br/>H1jcnTCa...3f4<br/>Permissionless Manifest Index"] --> GW
-    GW --> VER["Browser Fail-Closed Verifier<br/>Incremental SHA-256 + OPFS Cache"]
-    VER --> RUN["100% Local Offline Execution<br/>wllama WASM + onnxruntime-web WebGPU"]
-    RUN --> OUT["Chat · Vision · Image · Music · Voice<br/>(Wi-Fi Off / Zero Packets Out)"]
-```
-
 1. **Public storage, private inference:** Model weights are immutable static bytes inscribed in Solana mainnet transactions via IQLabs Code-In (`txv1`). Gateways are stateless HTTP 206 byte-range streamers that you can swap or self-host at any time.
 2. **Fail-closed SHA-256 verification:** The browser verifies GGUF magic headers and SHA-256 digests locally before execution and caches verified blobs in OPFS / Cache Storage so reloads and offline usage require zero network calls.
 3. **Mobile low-RAM execution:** On phones and WebKit, large ONNX models stream in 4 MiB byte ranges directly into Worker OPFS `SyncAccessHandle`, split protobuf external data on the fly, and execute in ephemeral per-stage Dedicated Web Workers that terminate between stages to avoid OOM crashes.
