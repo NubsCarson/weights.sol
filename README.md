@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="./docs/hero-orbital-eye.png" alt="weights.sol - Permanent Open-Weight AI on Solana" width="100%" />
-</p>
-
 # `weights.sol`
 
 > **You can't KYC math.**
