@@ -16,9 +16,11 @@ import {
   AudioLinesIcon,
   CameraIcon,
   CameraOffIcon,
+  CheckIcon,
   ChevronDownIcon,
   CloseIcon,
   CodeIcon,
+  CopyIcon,
   FileTextIcon,
   HelpCircleIcon,
   ImageIcon,
@@ -249,6 +251,7 @@ export function App() {
   const cameraActiveRef = useRef(cameraActive);
   cameraActiveRef.current = cameraActive;
   const [dictating, setDictating] = useState(false);
+  const [copiedCa, setCopiedCa] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [liveTokPerSec, setLiveTokPerSec] = useState(0);
 
@@ -1829,6 +1832,35 @@ export function App() {
               <ArrowUpRightIcon size={12} />
             </span>
           </a>
+          <span className="fm-banner-sep" aria-hidden="true">·</span>
+          <span className="fm-banner-token">
+            <button
+              type="button"
+              className="fm-banner-ca"
+              title="Copy contract address: 9vv3fTog9tHyUV14QyxoRf1zT8WaerH7pLfCbYj6pump"
+              onClick={() => {
+                void navigator.clipboard
+                  ?.writeText("9vv3fTog9tHyUV14QyxoRf1zT8WaerH7pLfCbYj6pump")
+                  .then(() => {
+                    setCopiedCa(true);
+                    window.setTimeout(() => setCopiedCa(false), 1800);
+                  })
+                  .catch(() => {});
+              }}
+            >
+              <span>{copiedCa ? "Copied CA" : "CA: 9vv3f...pump"}</span>
+              {copiedCa ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+            </button>
+            <a
+              className="fm-banner-pump"
+              href="https://pump.fun/coin/9vv3fTog9tHyUV14QyxoRf1zT8WaerH7pLfCbYj6pump"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>View on Pump</span>
+              <ArrowUpRightIcon size={12} />
+            </a>
+          </span>
         </div>
 
         <header className="top-bar">
