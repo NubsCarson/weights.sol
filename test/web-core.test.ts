@@ -2098,11 +2098,11 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     expect(inscribeSrc).not.toMatch(/getTokenAccountsByOwner|getParsedTokenAccountsByOwner/);
   });
 
-  it("builds exact IQ Profile, Board, bare /img/<sig>, NFT, and Solscan links", () => {
+  it("builds exact IQ Profile, Board, fast gateway /media/<sig>, NFT, and Solscan links", () => {
     const links = buildInscriptionLinks(SAMPLE_SIG, SAMPLE_OWNER);
     expect(links.profileUrl).toBe(`https://browser.iqlabs.dev/${SAMPLE_OWNER}`);
     expect(links.boardUrl).toBe(`https://iqlabs.dev/?menu=codein&post=${SAMPLE_SIG}`);
-    expect(links.imageUrl).toBe(`https://gateway.iqlabs.dev/img/${SAMPLE_SIG}`);
+    expect(links.imageUrl).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SIG}`);
     expect(links.imageUrl.endsWith(".webp")).toBe(false);
     expect(links.nftUrl).toBe(`https://inscribe.codes/?view=nft&single=${SAMPLE_SIG}`);
     expect(links.solscanUrl).toBe(`https://solscan.io/tx/${SAMPLE_SIG}`);

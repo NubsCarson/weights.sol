@@ -4,8 +4,9 @@
 // keeping initial Chat and Image Studio bundles at +0 KB.
 
 import type { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import { DEFAULT_GATEWAY } from "./config.ts";
 import { DEFAULT_SOLANA_RPC, sanitizeHttpUrl } from "./settings.ts";
-import { formatSol, type SolanaWalletAdapter } from "./solana-wallets.ts";
+import { encodeBase58, formatSol, type SolanaWalletAdapter } from "./solana-wallets.ts";
 
 export const IQ_PROGRAM_ID = "9KLLchQVJpGkw4jPuUmnvqESdR7mtNCYr3qS4iQLabs";
 export const IQ_DB_ROOT_LABEL = "iq6900-codein-feed-v1";
@@ -23,10 +24,22 @@ export const WEIGHTS_TIER_HALF_RAW = BigInt(WEIGHTS_TIER_HALF_TOKENS) * 1_000_00
 export const WEIGHTS_TIER_FREE_RAW = BigInt(WEIGHTS_TIER_FREE_TOKENS) * 1_000_000n;
 export const IQ_BURNER_DERIVE_MESSAGE =
   "IQ6900 code-in burner v1. Sign to unlock your inscription wallet. This costs nothing and never leaves your browser.";
+export const TPU_BLAST_URL = `${DEFAULT_GATEWAY}/tpu/blast`;
+export const TPU_BLAST_BATCH_SIZE = 50;
+export const TPU_BLAST_COALESCE_MS = 40;
+export const TPU_BLAST_TIMEOUT_MS = 10_000;
+export const TPU_BLAST_FALLBACK_CONCURRENCY = 4;
+export const TPU_BLAST_SESSION_SPEED = {
+  maxRps: 200,
+  maxConcurrency: 5,
+  maxConcurrencyUpload: 50,
+} as const;
 export const GATEWAY_NOTIFY_URLS = [
   `https://gateway.iqlabs.dev/table/${IQ_FEED_TABLE_PDA}/notify`,
-  `https://gateway.solanainternet.com/table/${IQ_FEED_TABLE_PDA}/notify`,
+  `${DEFAULT_GATEWAY}/table/${IQ_FEED_TABLE_PDA}/notify`,
 ] as const;
+
+const V1_TX_VERSION_BYTE = 0x81;
 
 const TX_FEE = 5_000;
 const CHUNK_BYTES = 3_600;
@@ -317,16 +330,337 @@ export function estimateInscriptionCost(
   };
 }
 
-export function buildInscriptionLinks(sig: string, owner: string): InscriptionLinks {
+export function buildInscriptionLinks(
+  sig: string,
+  owner: string,
+  gatewayUrl = DEFAULT_GATEWAY,
+): InscriptionLinks {
   const cleanSig = encodeURIComponent(sig.trim());
   const cleanOwner = encodeURIComponent(owner.trim());
+  const baseGateway = sanitizeHttpUrl(gatewayUrl, DEFAULT_GATEWAY);
   return {
     profileUrl: `https://browser.iqlabs.dev/${cleanOwner}`,
     boardUrl: `https://iqlabs.dev/?menu=codein&post=${cleanSig}`,
-    imageUrl: `https://gateway.iqlabs.dev/img/${cleanSig}`,
+    imageUrl: `${baseGateway}/media/${cleanSig}`,
     nftUrl: `https://inscribe.codes/?view=nft&single=${cleanSig}`,
     solscanUrl: `https://solscan.io/tx/${cleanSig}`,
   };
+}
+
+export interface TpuBlastResult {
+  readonly ok: boolean;
+  readonly acceptedIndices?: ReadonlySet<number>;
+  readonly error?: string;
+}
+
+export interface TpuBlastConnectionOptions {
+  readonly batchSize?: number;
+  readonly coalesceMs?: number;
+  readonly fallbackConcurrency?: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+export function resolveTpuBlastUrl(rpcUrl?: string): string {
+  const resolvedRpc = sanitizeHttpUrl(rpcUrl, DEFAULT_SOLANA_RPC);
+  try {
+    const host = new URL(resolvedRpc).hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host.includes("devnet") ||
+      host.includes("testnet")
+    ) {
+      return "";
+    }
+  } catch {
+    return "";
+  }
+  return TPU_BLAST_URL;
+}
+
+export function extractRawTxSignature(raw: Uint8Array): string {
+  if (raw.byteLength < 65) {
+    throw new Error("Serialized transaction is too short.");
+  }
+  if (raw[0] === V1_TX_VERSION_BYTE) {
+    const numSigs = raw[1] ?? 0;
+    const sigOffset = raw.byteLength - numSigs * 64;
+    if (numSigs < 1 || sigOffset < 4) {
+      throw new Error("Invalid v1 transaction signature layout.");
+    }
+    return encodeBase58(raw.subarray(sigOffset, sigOffset + 64));
+  }
+  if (raw[0] >= 0x80 || raw[0] < 1) {
+    throw new Error("Unsupported serialized transaction signature count.");
+  }
+  return encodeBase58(raw.subarray(1, 65));
+}
+
+export async function postTpuBlast(
+  tpuRelayUrl: string,
+  rawTransactions: readonly Uint8Array[],
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly fetchImpl?: typeof fetch;
+    readonly timeoutMs?: number;
+  },
+): Promise<TpuBlastResult> {
+  if (!tpuRelayUrl || rawTransactions.length === 0) {
+    return { ok: false, error: "TPU relay URL or transaction list is empty." };
+  }
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error("Aborted");
+  }
+  const fetchFn = options?.fetchImpl ?? fetch;
+  const timeoutMs = Math.max(1_000, options?.timeoutMs ?? TPU_BLAST_TIMEOUT_MS);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(new Error("TPU blast timed out")), timeoutMs);
+  const onParentAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+
+  const payload = JSON.stringify({
+    txs: rawTransactions.map((tx) => bytesToBase64(tx)),
+  });
+
+  try {
+    const response = await fetchFn(tpuRelayUrl, {
+      method: "POST",
+      credentials: "omit",
+      redirect: "error",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      signal: controller.signal,
+    });
+    const text = await response.text().catch(() => "");
+    if (!response.ok) {
+      return { ok: false, error: `TPU relay returned HTTP ${response.status}` };
+    }
+    if (!text.trim()) {
+      return { ok: true };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: true };
+    }
+    if (!isPlainRecord(parsed)) {
+      return { ok: true };
+    }
+    if (parsed.ok === false || parsed.error) {
+      return {
+        ok: false,
+        error: typeof parsed.error === "string" ? parsed.error : "TPU relay rejected batch.",
+      };
+    }
+    if (parsed.mode === "mainnet-dry-run" || parsed.mode === "local-mock") {
+      return { ok: false, error: `TPU relay is in ${parsed.mode} mode; falling back to RPC.` };
+    }
+    if (typeof parsed.txs_blasted === "number") {
+      if (parsed.txs_blasted === 0) {
+        return { ok: false, error: "TPU relay dispatched 0 transactions; falling back to RPC." };
+      }
+      if (typeof parsed.streams_ok === "number" && parsed.streams_ok === 0) {
+        return { ok: false, error: "TPU relay delivered 0 QUIC streams; falling back to RPC." };
+      }
+      const deduped = typeof parsed.txs_deduped === "number" ? parsed.txs_deduped : 0;
+      if (parsed.txs_blasted + deduped < rawTransactions.length) {
+        return { ok: false, error: "TPU relay blasted fewer transactions than submitted." };
+      }
+    }
+    const rejectedCount =
+      typeof parsed.rejected === "number"
+        ? parsed.rejected
+        : typeof parsed.failed === "number"
+          ? parsed.failed
+          : 0;
+    const acceptedCount = typeof parsed.accepted === "number" ? parsed.accepted : undefined;
+    if (Array.isArray(parsed.results) && parsed.results.length === rawTransactions.length) {
+      const acceptedIndices = new Set<number>();
+      for (let i = 0; i < parsed.results.length; i += 1) {
+        const entry: unknown = parsed.results[i];
+        const entryOk = isPlainRecord(entry)
+          ? entry.ok !== false &&
+            entry.accepted !== false &&
+            entry.status !== "rejected" &&
+            entry.status !== "error" &&
+            !entry.error
+          : Boolean(entry);
+        if (entryOk) acceptedIndices.add(i);
+      }
+      if (acceptedIndices.size === rawTransactions.length) return { ok: true };
+      return { ok: false, acceptedIndices, error: "TPU relay partially rejected batch." };
+    }
+    if (
+      rejectedCount > 0 ||
+      (acceptedCount !== undefined && acceptedCount < rawTransactions.length) ||
+      (Array.isArray(parsed.errors) && parsed.errors.length > 0)
+    ) {
+      return { ok: false, error: "TPU relay reported partial rejection." };
+    }
+    return { ok: true };
+  } catch (error) {
+    if (signal?.aborted) {
+      throw signal.reason ?? error;
+    }
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", onParentAbort);
+  }
+}
+
+export function wrapConnectionWithTpuBlast(
+  connection: Connection,
+  tpuRelayUrl: string,
+  options: TpuBlastConnectionOptions = {},
+): Connection {
+  if (!tpuRelayUrl) return connection;
+  const batchSize = Math.max(1, Math.min(512, options.batchSize ?? TPU_BLAST_BATCH_SIZE));
+  const coalesceMs = Math.max(0, options.coalesceMs ?? TPU_BLAST_COALESCE_MS);
+  const fallbackConcurrency = Math.max(1, options.fallbackConcurrency ?? TPU_BLAST_FALLBACK_CONCURRENCY);
+  const signal = options.signal;
+  const fetchImpl = options.fetchImpl;
+
+  type SendOptions = Parameters<Connection["sendRawTransaction"]>[1];
+  type QueuedBlastItem = {
+    readonly bytes: Uint8Array;
+    readonly signature: string;
+    readonly sendOptions: SendOptions;
+    readonly resolve: (sig: string) => void;
+    readonly reject: (err: unknown) => void;
+  };
+
+  const blastedSignatures = new Set<string>();
+  let pendingBatch: QueuedBlastItem[] = [];
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const fallbackQueue: Array<() => Promise<void>> = [];
+  let activeFallbacks = 0;
+
+  const pumpFallbackQueue = () => {
+    while (activeFallbacks < fallbackConcurrency && fallbackQueue.length > 0) {
+      const task = fallbackQueue.shift();
+      if (!task) break;
+      activeFallbacks += 1;
+      void task().finally(() => {
+        activeFallbacks -= 1;
+        pumpFallbackQueue();
+      });
+    }
+  };
+
+  const enqueueRpcFallback = (item: QueuedBlastItem) => {
+    fallbackQueue.push(async () => {
+      try {
+        const sig = await connection.sendRawTransaction(item.bytes, item.sendOptions);
+        item.resolve(sig);
+      } catch (error) {
+        item.reject(error);
+      }
+    });
+    pumpFallbackQueue();
+  };
+
+  const dispatchBatch = async (batch: readonly QueuedBlastItem[]) => {
+    if (batch.length === 0) return;
+    let result: TpuBlastResult;
+    try {
+      result = await postTpuBlast(
+        tpuRelayUrl,
+        batch.map((item) => item.bytes),
+        { signal, fetchImpl },
+      );
+    } catch (error) {
+      if (signal?.aborted) {
+        for (const item of batch) item.reject(error);
+        return;
+      }
+      result = { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+
+    if (result.ok) {
+      for (const item of batch) {
+        blastedSignatures.add(item.signature);
+        item.resolve(item.signature);
+      }
+      return;
+    }
+
+    const accepted = result.acceptedIndices;
+    for (let i = 0; i < batch.length; i += 1) {
+      const item = batch[i];
+      if (accepted?.has(i)) {
+        blastedSignatures.add(item.signature);
+        item.resolve(item.signature);
+      } else {
+        enqueueRpcFallback(item);
+      }
+    }
+  };
+
+  const flushPending = () => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (pendingBatch.length === 0) return;
+    const batch = pendingBatch;
+    pendingBatch = [];
+    void dispatchBatch(batch);
+  };
+
+  return new Proxy(connection, {
+    get(target, property) {
+      if (property === "sendRawTransaction") {
+        return (
+          raw: Uint8Array | Array<number>,
+          sendOptions?: SendOptions,
+        ): Promise<string> => {
+          const bytes =
+            raw instanceof Uint8Array
+              ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+              : Uint8Array.from(raw);
+          let signature: string;
+          try {
+            signature = extractRawTxSignature(bytes);
+          } catch {
+            return target.sendRawTransaction(bytes, sendOptions);
+          }
+
+          return new Promise<string>((resolve, reject) => {
+            const item: QueuedBlastItem = { bytes, signature, sendOptions, resolve, reject };
+            // If this exact signed transaction was already accepted by /tpu/blast,
+            // its signature is in the gateway dedup cache so rebroadcast via RPC.
+            if (blastedSignatures.has(signature)) {
+              enqueueRpcFallback(item);
+              return;
+            }
+            if (sendOptions?.skipPreflight === true && coalesceMs > 0 && batchSize > 1) {
+              pendingBatch.push(item);
+              if (pendingBatch.length >= batchSize) {
+                flushPending();
+              } else if (flushTimer === null) {
+                flushTimer = setTimeout(flushPending, coalesceMs);
+              }
+              return;
+            }
+            void dispatchBatch([item]);
+          });
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality?: number): Promise<Blob | null> {
@@ -695,21 +1029,25 @@ async function signFundingTransaction(
   return wallet.signSerializedTransaction(new Uint8Array(unsignedBytes));
 }
 
-async function topUpBurner(
+export async function topUpBurner(
   connection: Connection,
   wallet: SolanaWalletAdapter,
   ownerPubkey: PublicKey,
   burnerPubkey: PublicKey,
   targetLamports: number,
   rentMin: number,
-  deps: SolanaDeps,
-  onNeedFunding?: () => void,
+  deps: Pick<SolanaDeps, "web3">,
+  onProgress?: (event: InscribeProgressEvent) => void,
 ): Promise<boolean> {
   const initialHave = await connection.getBalance(burnerPubkey);
   const initialNeed = Math.max(0, targetLamports - initialHave);
   if (initialNeed === 0) return false;
 
-  onNeedFunding?.();
+  onProgress?.({
+    stage: "funding",
+    label: "Approve funding transfer in your wallet...",
+    percent: 22,
+  });
   const walletBalance = await connection.getBalance(ownerPubkey);
   const solNeed = initialNeed + TX_FEE + rentMin;
   if (walletBalance < solNeed) {
@@ -727,6 +1065,15 @@ async function topUpBurner(
     const shortfall = Math.max(0, targetLamports - (await connection.getBalance(burnerPubkey)));
     if (shortfall === 0) return true;
 
+    const attemptSuffix = attempt > 0 ? ` (attempt ${attempt + 1}/2)` : "";
+    if (attempt > 0) {
+      onProgress?.({
+        stage: "funding",
+        label: `Blockhash expired. Approve funding transfer retry${attemptSuffix}...`,
+        percent: 22,
+      });
+    }
+
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
     const tx = new deps.web3.Transaction({
       recentBlockhash: blockhash,
@@ -740,6 +1087,12 @@ async function topUpBurner(
     );
 
     const signedBytes = await signFundingTransaction(wallet, tx);
+    onProgress?.({
+      stage: "funding",
+      label: `Sending funding transfer${attemptSuffix}...`,
+      percent: 24,
+    });
+
     let sig: string;
     try {
       sig = await sendRawBytes(connection, signedBytes);
@@ -750,6 +1103,12 @@ async function topUpBurner(
       if (attempt >= 1) throw expiredTwice();
       continue;
     }
+
+    onProgress?.({
+      stage: "funding",
+      label: `Confirming funding transfer on Solana${attemptSuffix}...`,
+      percent: 26,
+    });
 
     const landed = await confirmOrCheck(connection, sig, blockhash, lastValidBlockHeight);
     if (landed || (await connection.getBalance(burnerPubkey)) >= targetLamports) {
@@ -1016,13 +1375,7 @@ export async function inscribeImageToProfile({
     cost.totalFundingLamports,
     baseline.rentMin,
     deps,
-    () => {
-      onProgress?.({
-        stage: "funding",
-        label: "Approve funding transfer in your wallet...",
-        percent: 22,
-      });
-    },
+    onProgress,
   );
   if (funded || (await connection.getBalance(burner.publicKey)) > TX_FEE) {
     onBurnerFunded?.();
@@ -1033,9 +1386,28 @@ export async function inscribeImageToProfile({
   const dbRootSeed = utils.toSeedBytes(IQ_DB_ROOT_LABEL);
   const feedSeed = utils.toSeedBytes(IQ_FEED_TABLE_LABEL);
   const ownerUserInvPda = contract.getUserInventoryPda(ownerPubkey, programId);
+  const tpuRelayUrl = resolveTpuBlastUrl(resolvedRpc);
+  const writeConnection = tpuRelayUrl
+    ? wrapConnectionWithTpuBlast(connection, tpuRelayUrl)
+    : connection;
+  const writeSpeed = tpuRelayUrl ? { ...TPU_BLAST_SESSION_SPEED } : "light";
+
+  const emitPreparingSession = () => {
+    onProgress?.({
+      stage: "writing",
+      label: "Preparing on-chain inscription session...",
+      percent: 28,
+      chunksCompleted: 0,
+      totalChunks: cost.chunks,
+    });
+  };
 
   const reportChunks = (sdkPercent: number) => {
     const clamped = Math.max(0, Math.min(100, sdkPercent));
+    if (clamped <= 0) {
+      emitPreparingSession();
+      return;
+    }
     const chunksCompleted = Math.min(cost.chunks, Math.round((clamped / 100) * cost.chunks));
     const overallPercent = 28 + Math.round(clamped * 0.58);
     onProgress?.({
@@ -1047,13 +1419,13 @@ export async function inscribeImageToProfile({
     });
   };
 
-  reportChunks(0);
+  emitPreparingSession();
 
   let sig = "";
   for (let attempt = 1; ; attempt += 1) {
     try {
       sig = await writer.writeRow(
-        connection,
+        writeConnection,
         burner,
         dbRootSeed,
         feedSeed,
@@ -1061,7 +1433,7 @@ export async function inscribeImageToProfile({
         false,
         [ownerUserInvPda],
         {
-          speed: "light",
+          speed: writeSpeed,
           onProgress: reportChunks,
         },
       );
@@ -1082,7 +1454,7 @@ export async function inscribeImageToProfile({
         appFeeLamports: baseAppFee,
         feeDiscountPercent: weightsDiscount.discountPercent,
       });
-      await topUpBurner(
+      const retryFunded = await topUpBurner(
         connection,
         wallet,
         ownerPubkey,
@@ -1090,7 +1462,11 @@ export async function inscribeImageToProfile({
         retryCost.totalFundingLamports,
         baseline.rentMin,
         deps,
+        onProgress,
       );
+      if (retryFunded) {
+        emitPreparingSession();
+      }
     }
   }
 

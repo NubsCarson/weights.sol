@@ -38,6 +38,26 @@ export interface InscribedImageRecord {
   readonly refundedLamports: number;
 }
 
+export function getInscribeMediaLabels(mimeOrKind: string | null | undefined): {
+  readonly isAudio: boolean;
+  readonly directLabel: "Direct Audio" | "Direct Image";
+  readonly copyUrlLabel: "Copy Audio URL" | "Copy Image URL";
+} {
+  const normalized = (mimeOrKind ?? "").trim().toLowerCase();
+  const isAudio = normalized === "audio" || normalized.startsWith("audio/");
+  return isAudio
+    ? {
+        isAudio: true,
+        directLabel: "Direct Audio",
+        copyUrlLabel: "Copy Audio URL",
+      }
+    : {
+        isAudio: false,
+        directLabel: "Direct Image",
+        copyUrlLabel: "Copy Image URL",
+      };
+}
+
 export function InscribeModal({
   image,
   defaultRpcUrl,
@@ -168,7 +188,11 @@ export function InscribeModal({
       .catch((error) => {
         if (!cancelled) {
           setEncodingError(
-            error instanceof Error ? error.message : "Could not prepare image for inscription.",
+            error instanceof Error
+              ? error.message
+              : image.blob.type.startsWith("audio/")
+                ? "Could not prepare audio for inscription."
+                : "Could not prepare image for inscription.",
           );
         }
       });
@@ -298,7 +322,11 @@ export function InscribeModal({
       setPhase("ready");
       setProgress(null);
       setErrorMessage(
-        error instanceof Error ? error.message : "Failed to inscribe image on Solana.",
+        error instanceof Error
+          ? error.message
+          : mediaLabels.isAudio
+            ? "Failed to inscribe audio on Solana."
+            : "Failed to inscribe image on Solana.",
       );
       if (wallet.publicKey && mod.hasCachedBurner(wallet.publicKey)) {
         void mod
@@ -369,6 +397,7 @@ export function InscribeModal({
     }
   }
 
+  const mediaLabels = getInscribeMediaLabels(encoded?.mime ?? image.blob.type);
   const displayCost = quote?.cost ?? (!quoteLoading ? fallbackCost : null);
   const showSweepAction =
     Boolean(wallet) && !isBusy && (burnerMayHoldSol || strandedLamports > 5_000);
@@ -492,7 +521,7 @@ export function InscribeModal({
                       className="inscribe-link-row"
                       data-testid="inscribe-link-image"
                     >
-                      <span>Direct Image</span>
+                      <span>{mediaLabels.directLabel}</span>
                       <ArrowUpRightIcon size={14} />
                     </a>
                     <a
@@ -532,7 +561,7 @@ export function InscribeModal({
                       onClick={() => void handleCopyText(links.imageUrl, "image")}
                     >
                       {copiedField === "image" ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
-                      <span>{copiedField === "image" ? "Copied URL" : "Copy Image URL"}</span>
+                      <span>{copiedField === "image" ? "Copied URL" : mediaLabels.copyUrlLabel}</span>
                     </button>
                   </div>
                 </>
