@@ -1105,9 +1105,11 @@ export function App() {
       modelName,
     };
 
+    const effectiveContextSize =
+      engineRef.current?.getActiveContextSize() ?? settings.contextSize;
     const historyBefore = compactChatHistory(
       activeChatRef.current.messages,
-      settings.contextSize,
+      effectiveContextSize,
       text.length,
     );
 
@@ -1782,11 +1784,13 @@ export function App() {
       targetModel = resolvedModel;
     }
 
+    const effectiveContextSize =
+      engineRef.current?.getActiveContextSize() ?? settings.contextSize;
     const displayPrompt = text || `Analyze the attached file${activeFiles.length > 1 ? "s" : ""}.`;
     const modelPrompt = buildPromptWithAttachments(
       displayPrompt,
       activeFiles,
-      settings.contextSize,
+      effectiveContextSize,
     );
 
     if (!overridePrompt) {
@@ -1816,7 +1820,7 @@ export function App() {
 
     const historyBefore = compactChatHistory(
       activeChat.messages,
-      settings.contextSize,
+      effectiveContextSize,
       modelPrompt.length,
     );
 

@@ -97,7 +97,13 @@ export async function verifyGgufHeader(
   };
 }
 
-export async function computeSha256Hex(buffer: ArrayBuffer): Promise<string> {
+const BLOB_BATCH_FLUSH_BYTES = 16 * 1024 * 1024;
+const MAX_PREALLOC_VERIFY_BYTES = 2 * 1024 * 1024 * 1024;
+const EMPTY_UINT8 = new Uint8Array(0);
+
+export async function computeSha256Hex(
+  buffer: ArrayBuffer | Uint8Array<ArrayBuffer>,
+): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", buffer);
   return Array.from(new Uint8Array(digest))
     .map((byte) => byte.toString(16).padStart(2, "0"))
@@ -115,66 +121,169 @@ export async function downloadAndVerifyGgufBlob(
     throw new Error(`Model download failed with HTTP ${response.status}.`);
   }
 
-  const total = Number(response.headers.get("content-length") || 0);
-  const chunks: Uint8Array[] = [];
-  let loaded = 0;
+  const contentLength = Number(response.headers.get("content-length") || 0);
+  const total = Number.isSafeInteger(contentLength) && contentLength > 0 ? contentLength : 0;
+  const normalizedExpected = expectedSha256.trim().toLowerCase();
+  const headerBytes = new Uint8Array(4);
+  let headerOffset = 0;
 
-  if (response.body) {
-    const reader = response.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        loaded += value.byteLength;
-        onProgress?.(loaded, total);
+  const captureHeaderAndVerify = (chunk: Uint8Array) => {
+    if (headerOffset < 4) {
+      const take = Math.min(4 - headerOffset, chunk.byteLength);
+      headerBytes.set(chunk.subarray(0, take), headerOffset);
+      headerOffset += take;
+      if (headerOffset === 4 && !isGgufMagic(headerBytes)) {
+        throw new Error("Downloaded payload does not start with valid GGUF magic bytes.");
       }
     }
-  } else {
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    chunks.push(bytes);
-    loaded = bytes.byteLength;
-    onProgress?.(loaded, total || loaded);
-  }
+  };
 
-  const headerBytes = new Uint8Array(Math.min(4, loaded));
-  let headerOffset = 0;
-  for (const chunk of chunks) {
-    if (headerOffset >= 4) break;
-    const take = Math.min(4 - headerOffset, chunk.byteLength);
-    headerBytes.set(chunk.subarray(0, take), headerOffset);
-    headerOffset += take;
-  }
-
-  if (!isGgufMagic(headerBytes)) {
-    throw new Error("Downloaded payload does not start with valid GGUF magic bytes.");
-  }
-
-  const normalizedExpected = expectedSha256.trim().toLowerCase();
   if (!normalizedExpected) {
+    // Flush incoming chunks into 16 MiB sub-Blobs as they arrive so JS heap does
+    // not keep the full raw chunks array alive alongside the final Blob.
+    const blobParts: Blob[] = [];
+    const batch: Uint8Array<ArrayBuffer>[] = [];
+    let batchBytes = 0;
+    let loaded = 0;
+
+    const flushBatch = () => {
+      if (batch.length === 0) return;
+      blobParts.push(new Blob(batch as unknown as BlobPart[], { type: "application/octet-stream" }));
+      batch.length = 0;
+      batchBytes = 0;
+    };
+
+    if (response.body) {
+      const reader = response.body.getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          captureHeaderAndVerify(value);
+          batch.push(value as Uint8Array<ArrayBuffer>);
+          batchBytes += value.byteLength;
+          loaded += value.byteLength;
+          if (batchBytes >= BLOB_BATCH_FLUSH_BYTES) {
+            flushBatch();
+          }
+          onProgress?.(loaded, total);
+        }
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        throw err;
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      let bytes: Uint8Array<ArrayBuffer> | null = new Uint8Array(await response.arrayBuffer());
+      captureHeaderAndVerify(bytes);
+      loaded = bytes.byteLength;
+      onProgress?.(loaded, total || loaded);
+      blobParts.push(new Blob([bytes], { type: "application/octet-stream" }));
+      bytes = null;
+    }
+
+    if (headerOffset < 4 || !isGgufMagic(headerBytes)) {
+      throw new Error("Downloaded payload does not start with valid GGUF magic bytes.");
+    }
+
+    flushBatch();
+    const blob =
+      blobParts.length === 1
+        ? blobParts[0]
+        : new Blob(blobParts, { type: "application/octet-stream" });
+    blobParts.length = 0;
+
     return {
-      blob: new Blob(chunks as unknown as BlobPart[], { type: "application/octet-stream" }),
+      blob,
       sha256: "",
       bytes: loaded,
     };
   }
 
-  const merged = new Uint8Array(loaded);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
+  let prealloc: Uint8Array<ArrayBuffer> | null = null;
+  let chunks: Uint8Array[] = [];
+  let loaded = 0;
+
+  if (response.body) {
+    if (total > 0 && total <= MAX_PREALLOC_VERIFY_BYTES) {
+      try {
+        prealloc = new Uint8Array(total);
+      } catch {
+        prealloc = null;
+      }
+    }
+    const reader = response.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        captureHeaderAndVerify(value);
+        if (prealloc) {
+          if (loaded + value.byteLength <= prealloc.byteLength) {
+            prealloc.set(value, loaded);
+          } else {
+            chunks.push(prealloc.slice(0, loaded), value);
+            prealloc = null;
+          }
+        } else {
+          chunks.push(value);
+        }
+        loaded += value.byteLength;
+        onProgress?.(loaded, total);
+      }
+    } catch (err) {
+      prealloc = null;
+      chunks.length = 0;
+      await reader.cancel().catch(() => {});
+      throw err;
+    } finally {
+      reader.releaseLock();
+    }
+  } else {
+    prealloc = new Uint8Array(await response.arrayBuffer());
+    captureHeaderAndVerify(prealloc);
+    loaded = prealloc.byteLength;
+    onProgress?.(loaded, total || loaded);
   }
 
-  const actualSha256 = await computeSha256Hex(merged.buffer);
+  if (headerOffset < 4 || !isGgufMagic(headerBytes)) {
+    prealloc = null;
+    chunks.length = 0;
+    throw new Error("Downloaded payload does not start with valid GGUF magic bytes.");
+  }
+
+  let merged: Uint8Array<ArrayBuffer> | null;
+  if (prealloc) {
+    merged = loaded === prealloc.byteLength ? prealloc : prealloc.subarray(0, loaded);
+    prealloc = null;
+  } else {
+    merged = new Uint8Array(loaded);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i];
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+      chunks[i] = EMPTY_UINT8;
+    }
+    chunks.length = 0;
+  }
+
+  const actualSha256 = await computeSha256Hex(merged);
   if (actualSha256 !== normalizedExpected) {
+    merged = null;
     throw new Error(
       `SHA-256 verification failed! Expected ${normalizedExpected.slice(0, 16)}... but got ${actualSha256.slice(0, 16)}...`,
     );
   }
 
+  const blob = new Blob([merged], { type: "application/octet-stream" });
+  merged = null;
+
   return {
-    blob: new Blob([merged], { type: "application/octet-stream" }),
+    blob,
     sha256: actualSha256,
     bytes: loaded,
   };

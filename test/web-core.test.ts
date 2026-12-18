@@ -2622,7 +2622,9 @@ describe("IQ profile inscription and Solana wallet layer", () => {
         caught = err;
       }
       expect(isLocalModelRuntimeError(caught)).toBe(true);
-      expect((caught as Error).message).toContain("WASM runtime abort");
+      expect((caught as Error).message).not.toContain("(ABORT)");
+      expect((caught as Error).message).toMatch(/safe CPU mode/i);
+      expect(fakeWllama4.cacheManager.clear).toHaveBeenCalledTimes(1);
     } finally {
       digestSpy.mockRestore();
       vi.unstubAllGlobals();
