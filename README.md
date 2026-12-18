@@ -47,13 +47,13 @@ Everything lives in one unified ChatGPT-style composer:
 
 Every transaction signature below is permanently finalized on Solana mainnet (`5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`) and streamable from `https://gateway.solanainternet.com/media/<sourceSig>` (or `https://gateway.iqlabs.dev/media/<sourceSig>` / any self-hosted IQ gateway).
 
-### Live On-Chain Site Deployment (IQ Git Pages `v2.4.2`)
+### Live On-Chain Site Deployment (IQ Git Pages `v2.4.3`)
 
 | Field | Mainnet Receipt |
 | --- | --- |
-| **IQ Git Tree (`weights.sol.site`, 30 files)** | [`3RDDCNeicjJrJ4qwB545ZEzf3ZKG8vZ81ByEH9nAXX5Wka4TVmMApXafgcxkU5zFrawujAPum9By3V7xT2QcwEzD`](https://solscan.io/tx/3RDDCNeicjJrJ4qwB545ZEzf3ZKG8vZ81ByEH9nAXX5Wka4TVmMApXafgcxkU5zFrawujAPum9By3V7xT2QcwEzD) |
-| **IQ Git Commit (`v2.4.2`)** | [`P4b8bcWUUc3DbfMGYg2xUeBPVgdVmbHBMgzb582d4s87SfAfnkySTNKFXB7AUvV2SbdS7xvG34Sgf7Hzuk2AcUm`](https://solscan.io/tx/P4b8bcWUUc3DbfMGYg2xUeBPVgdVmbHBMgzb582d4s87SfAfnkySTNKFXB7AUvV2SbdS7xvG34Sgf7Hzuk2AcUm) |
-| **SNS V2 Pointer (`weights.sol`)** | [`iYWpbhfZXuhWgtzXdRn8SGR7wZxA6ufyKT8CyTkgBQBZHqeBvjFXREeURvaVhVdksDcztLaqLmWxDDSFScnQAw4`](https://solscan.io/tx/iYWpbhfZXuhWgtzXdRn8SGR7wZxA6ufyKT8CyTkgBQBZHqeBvjFXREeURvaVhVdksDcztLaqLmWxDDSFScnQAw4) |
+| **IQ Git Tree (`weights.sol.site`, 30 files)** | [`53EidmrduHbi3aEN5mZDhdAUaiNvudFEtHHA7oZnAFrH1Z41C4fNx1uTLUHsq36tTt5xmSAmUAvmVikdn4PryJDU`](https://solscan.io/tx/53EidmrduHbi3aEN5mZDhdAUaiNvudFEtHHA7oZnAFrH1Z41C4fNx1uTLUHsq36tTt5xmSAmUAvmVikdn4PryJDU) |
+| **IQ Git Commit (`v2.4.3`)** | [`4oepsnyMiZPRxwir9MmPsdf6PvsVzv68JPQKqHmTn9oRDeYe6NJyXVUmyrE1mJ6K9Rrfkg6oZFcS9fFh3MR7WQXX`](https://solscan.io/tx/4oepsnyMiZPRxwir9MmPsdf6PvsVzv68JPQKqHmTn9oRDeYe6NJyXVUmyrE1mJ6K9Rrfkg6oZFcS9fFh3MR7WQXX) |
+| **SNS V2 Pointer (`weights.sol`)** | [`TjKymxjTtCmPXbofEFXVQWWcKXBUttYFtb5wPGvCkYDS1Zq4HtypLgv5ozL8hJu4V6GhDQeVTubCocY6bFH24ju`](https://solscan.io/tx/TjKymxjTtCmPXbofEFXVQWWcKXBUttYFtb5wPGvCkYDS1Zq4HtypLgv5ozL8hJu4V6GhDQeVTubCocY6bFH24ju) |
 | **Forever Magnet Board PDA** | [`H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4`](https://solscan.io/account/H1jcnTCaMhN6fsT81QyvpBLiNfXeeGn8j2LGTNHsd3f4) |
 
 ### GGUF Open-Weight Chat Models (3 Artifacts, `1,933.69 MiB`)
