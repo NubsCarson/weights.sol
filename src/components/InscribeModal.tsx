@@ -220,6 +220,7 @@ export function InscribeModal({
     setConnectingWalletId(walletId);
     try {
       const connected = await connectSolanaWallet(walletId);
+      setQuote(null);
       setWallet(connected);
       setWallets(listSolanaWallets());
       setPickingWallet(false);
@@ -236,6 +237,7 @@ export function InscribeModal({
     setBurnerMayHoldSol(false);
     setStrandedLamports(0);
     await disconnectSolanaWallet();
+    setQuote(null);
     setWallet(null);
     setWallets(listSolanaWallets());
     setPickingWallet(false);
@@ -546,6 +548,24 @@ export function InscribeModal({
                       ~{formatSol(displayCost.protocolFeeLamports + displayCost.networkLamports)} SOL
                     </span>
                   </div>
+                  <div className="inscribe-cost-row" data-testid="inscribe-app-fee-row">
+                    <span>App fee</span>
+                    <span
+                      className={
+                        displayCost.appFeeLamports === 0 || displayCost.feeDiscountPercent > 0
+                          ? "inscribe-cost-val inscribe-cost-ok"
+                          : "inscribe-cost-val"
+                      }
+                    >
+                      {displayCost.feeDiscountPercent === 100
+                        ? "0 SOL (100% off · 1M+ $WEIGHTS)"
+                        : displayCost.appFeeLamports === 0
+                          ? "0 SOL"
+                          : displayCost.feeDiscountPercent === 50
+                            ? `${formatSol(displayCost.appFeeLamports)} SOL (50% off · 100k+ $WEIGHTS)`
+                            : `${formatSol(displayCost.appFeeLamports)} SOL`}
+                    </span>
+                  </div>
                   {displayCost.sessionRentLamports > 0 ? (
                     <div className="inscribe-cost-row">
                       <span>Session rent (10+ chunks)</span>
@@ -598,6 +618,15 @@ export function InscribeModal({
                       ? "Refreshing live Solana rent..."
                       : "Returning iqlabs.dev and inscribe.codes users reuse their burner and pay 0 init rent. Unused funding cushion sweeps back automatically."}
                   </p>
+                  {!quoteLoading &&
+                  displayCost.appFeeLamports > 0 &&
+                  displayCost.feeDiscountPercent < 100 ? (
+                    <p className="inscribe-cost-note" data-testid="inscribe-weights-tier-hint">
+                      {displayCost.feeDiscountPercent === 50
+                        ? "Hold 1M $WEIGHTS for 0 app fee."
+                        : "Hold 100k $WEIGHTS for 50% off app fee, or 1M for 0 app fee."}
+                    </p>
+                  ) : null}
                 </div>
               ) : encoded && quoteLoading ? (
                 <div className="inscribe-cost-card" data-testid="inscribe-cost-card">

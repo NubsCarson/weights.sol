@@ -44,18 +44,28 @@ import {
 } from "../src/forever-magnet.ts";
 import { isGgufMagic, parseContentRangeTotal } from "../src/gguf-verify.ts";
 import {
+  APP_FEE_LAMPORTS,
+  APP_FEE_RECIPIENT,
+  ASSOCIATED_TOKEN_PROGRAM_ID,
   IQ_BURNER_DERIVE_MESSAGE,
   IQ_DB_ROOT_LABEL,
   IQ_FEED_TABLE_LABEL,
   IQ_FEED_TABLE_PDA,
   IQ_PROGRAM_ID,
+  WEIGHTS_TIER_FREE_RAW,
+  WEIGHTS_TIER_HALF_RAW,
+  WEIGHTS_TOKEN_MINT,
+  WEIGHTS_TOKEN_PROGRAM_ID,
+  applyWeightsFeeDiscount,
   buildFeedImageRow,
   buildImageDataUrl,
   buildInscriptionLinks,
   countInscriptionChunks,
   estimateInscriptionCost,
   fetchLiveRentBaseline,
+  parseWeightsAtaAccount,
   quoteInscription,
+  resolveWeightsFeeDiscount,
 } from "../src/iq-inscribe.ts";
 import { parseMarkdownBlocks, tokenizeInlineMarkdown } from "../src/markdown.ts";
 import {
@@ -1732,7 +1742,7 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     expect(countInscriptionChunks(32_400)).toBe(9);
     expect(countInscriptionChunks(32_401)).toBe(10);
 
-    // 1 chunk clearly inline (<= 3000 B): 0.001 SOL protocol fee, 0 session rent
+    // 1 chunk clearly inline (<= 3000 B): 0.001 SOL protocol fee, 0.002 SOL app fee, 0 session rent
     const inlineReturning = estimateInscriptionCost(2500, {
       accountRent: 0,
       sessionRent: 1_545_120,
@@ -1741,12 +1751,15 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     expect(inlineReturning.chunks).toBe(1);
     expect(inlineReturning.method).toBe("inline");
     expect(inlineReturning.protocolFeeLamports).toBe(1_000_000);
+    expect(inlineReturning.baseAppFeeLamports).toBe(APP_FEE_LAMPORTS);
+    expect(inlineReturning.appFeeLamports).toBe(APP_FEE_LAMPORTS);
+    expect(inlineReturning.feeDiscountPercent).toBe(0);
     expect(inlineReturning.sessionRentLamports).toBe(0);
     expect(inlineReturning.initRentLamports).toBe(0);
     expect(inlineReturning.networkLamports).toBe(15_000);
-    expect(inlineReturning.estimatedSpentLamports).toBe(1_015_000);
+    expect(inlineReturning.estimatedSpentLamports).toBe(3_015_000);
     expect(inlineReturning.cushionLamports).toBe(10_890_880);
-    expect(inlineReturning.totalFundingLamports).toBe(11_905_880);
+    expect(inlineReturning.totalFundingLamports).toBe(13_905_880);
 
     // 1 chunk near 3600 B cap (> 3000 B): conservatively falls to linked-list 0.003 SOL fee
     const nearCap = estimateInscriptionCost(3200, { accountRent: 0 });
@@ -1755,7 +1768,7 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     expect(nearCap.protocolFeeLamports).toBe(3_000_000);
     expect(nearCap.sessionRentLamports).toBe(0);
 
-    // 9 chunks linked-list: 0.003 SOL protocol fee, 0 session rent
+    // 9 chunks linked-list: 0.003 SOL protocol fee, 0.002 SOL app fee, 0 session rent
     const linkedList = estimateInscriptionCost(32_400, {
       accountRent: 0,
       sessionRent: 1_545_120,
@@ -1764,11 +1777,12 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     expect(linkedList.chunks).toBe(9);
     expect(linkedList.method).toBe("linked-list");
     expect(linkedList.protocolFeeLamports).toBe(3_000_000);
+    expect(linkedList.appFeeLamports).toBe(APP_FEE_LAMPORTS);
     expect(linkedList.sessionRentLamports).toBe(0);
     expect(linkedList.networkLamports).toBe(55_000);
-    expect(linkedList.estimatedSpentLamports).toBe(3_055_000);
+    expect(linkedList.estimatedSpentLamports).toBe(5_055_000);
 
-    // 10+ chunks session: 0.005 SOL protocol fee + live session rent
+    // 10+ chunks session: 0.005 SOL protocol fee + 0.002 SOL app fee + live session rent
     const sessionReturning = estimateInscriptionCost(36_001, {
       accountRent: 0,
       sessionRent: 1_545_120,
@@ -1777,10 +1791,11 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     expect(sessionReturning.chunks).toBe(11);
     expect(sessionReturning.method).toBe("session");
     expect(sessionReturning.protocolFeeLamports).toBe(5_000_000);
+    expect(sessionReturning.appFeeLamports).toBe(APP_FEE_LAMPORTS);
     expect(sessionReturning.sessionRentLamports).toBe(1_545_120);
     expect(sessionReturning.initRentLamports).toBe(0);
     expect(sessionReturning.networkLamports).toBe(65_000);
-    expect(sessionReturning.estimatedSpentLamports).toBe(6_610_120);
+    expect(sessionReturning.estimatedSpentLamports).toBe(8_610_120);
 
     // First-time user includes burner account init rent
     const sessionNewUser = estimateInscriptionCost(36_001, {
@@ -1792,6 +1807,273 @@ describe("IQ profile inscription and Solana wallet layer", () => {
     expect(sessionNewUser.estimatedSpentLamports).toBe(
       sessionReturning.estimatedSpentLamports + 69_307_680,
     );
+  });
+
+  it("applies 0% / 50% (100k+) / 100% (1M+) $WEIGHTS app-fee tiers, validates Token-2022 ATA layout, and waives self-recipient fee", async () => {
+    expect(APP_FEE_RECIPIENT).toBe("USA8NNstrV9SpjqhGXpnPJNhEJsRF835LbFCZtbb5u7");
+    expect(APP_FEE_LAMPORTS).toBe(2_000_000);
+    expect(WEIGHTS_TOKEN_MINT).toBe("9vv3fTog9tHyUV14QyxoRf1zT8WaerH7pLfCbYj6pump");
+    expect(WEIGHTS_TOKEN_PROGRAM_ID).toBe("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+    expect(ASSOCIATED_TOKEN_PROGRAM_ID).toBe("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+
+    // Tier boundaries
+    expect(resolveWeightsFeeDiscount(-10n)).toEqual({
+      checked: true,
+      rawBalance: 0n,
+      uiBalance: 0,
+      discountPercent: 0,
+    });
+    expect(resolveWeightsFeeDiscount(0n).discountPercent).toBe(0);
+    expect(resolveWeightsFeeDiscount(WEIGHTS_TIER_HALF_RAW - 1n).discountPercent).toBe(0);
+    expect(resolveWeightsFeeDiscount(WEIGHTS_TIER_HALF_RAW)).toEqual({
+      checked: true,
+      rawBalance: WEIGHTS_TIER_HALF_RAW,
+      uiBalance: 100_000,
+      discountPercent: 50,
+    });
+    expect(resolveWeightsFeeDiscount(WEIGHTS_TIER_FREE_RAW - 1n).discountPercent).toBe(50);
+    expect(resolveWeightsFeeDiscount(WEIGHTS_TIER_FREE_RAW)).toEqual({
+      checked: true,
+      rawBalance: WEIGHTS_TIER_FREE_RAW,
+      uiBalance: 1_000_000,
+      discountPercent: 100,
+    });
+
+    // Discounted lamports math
+    expect(applyWeightsFeeDiscount(APP_FEE_LAMPORTS, 0)).toBe(2_000_000);
+    expect(applyWeightsFeeDiscount(APP_FEE_LAMPORTS, 50)).toBe(1_000_000);
+    expect(applyWeightsFeeDiscount(APP_FEE_LAMPORTS, 100)).toBe(0);
+
+    const fullFee = estimateInscriptionCost(2500, {
+      accountRent: 0,
+      sessionRent: 1_545_120,
+      rentMin: 890_880,
+      feeDiscountPercent: 0,
+    });
+    const halfFee = estimateInscriptionCost(2500, {
+      accountRent: 0,
+      sessionRent: 1_545_120,
+      rentMin: 890_880,
+      feeDiscountPercent: 50,
+    });
+    const zeroFee = estimateInscriptionCost(2500, {
+      accountRent: 0,
+      sessionRent: 1_545_120,
+      rentMin: 890_880,
+      feeDiscountPercent: 100,
+    });
+    const selfFee = estimateInscriptionCost(2500, {
+      accountRent: 0,
+      sessionRent: 1_545_120,
+      rentMin: 890_880,
+      appFeeLamports: 0,
+      feeDiscountPercent: 0,
+    });
+    expect(halfFee.baseAppFeeLamports).toBe(2_000_000);
+    expect(halfFee.appFeeLamports).toBe(1_000_000);
+    expect(halfFee.feeDiscountPercent).toBe(50);
+    expect(halfFee.estimatedSpentLamports).toBe(fullFee.estimatedSpentLamports - 1_000_000);
+    expect(zeroFee.baseAppFeeLamports).toBe(2_000_000);
+    expect(zeroFee.appFeeLamports).toBe(0);
+    expect(zeroFee.feeDiscountPercent).toBe(100);
+    expect(zeroFee.estimatedSpentLamports).toBe(fullFee.estimatedSpentLamports - 2_000_000);
+    expect(selfFee.baseAppFeeLamports).toBe(0);
+    expect(selfFee.appFeeLamports).toBe(0);
+    expect(selfFee.feeDiscountPercent).toBe(0);
+    expect(selfFee.estimatedSpentLamports).toBe(zeroFee.estimatedSpentLamports);
+
+    // parseWeightsAtaAccount Token-2022 layout validation + rejection checks
+    const web3 = await import("@solana/web3.js");
+    const ownerPubkey = new web3.PublicKey(SAMPLE_OWNER);
+    const otherPubkey = new web3.PublicKey(OTHER_OWNER_BYTES);
+    const token2022Program = new web3.PublicKey(WEIGHTS_TOKEN_PROGRAM_ID);
+    const classicTokenProgram = new web3.PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+    const weightsMint = new web3.PublicKey(WEIGHTS_TOKEN_MINT);
+    const associatedProgram = new web3.PublicKey(ASSOCIATED_TOKEN_PROGRAM_ID);
+
+    const makeAtaBytes = (amount: bigint, opts?: {
+      readonly mint?: InstanceType<typeof web3.PublicKey>;
+      readonly owner?: InstanceType<typeof web3.PublicKey>;
+      readonly state?: number;
+      readonly size?: number;
+    }) => {
+      const buf = new Uint8Array(opts?.size ?? 170);
+      buf.set((opts?.mint ?? weightsMint).toBytes(), 0);
+      buf.set((opts?.owner ?? ownerPubkey).toBytes(), 32);
+      new DataView(buf.buffer, buf.byteOffset, buf.byteLength).setBigUint64(64, amount, true);
+      buf[108] = opts?.state ?? 1;
+      return buf;
+    };
+
+    // Valid 165-byte base layout, extended 170-byte Token-2022 layout, non-zero byteOffset view, and frozen state (2)
+    expect(
+      parseWeightsAtaAccount(
+        { owner: token2022Program, data: makeAtaBytes(WEIGHTS_TIER_HALF_RAW, { size: 165 }) },
+        ownerPubkey,
+        { web3 },
+      ),
+    ).toBe(WEIGHTS_TIER_HALF_RAW);
+
+    const extended = makeAtaBytes(WEIGHTS_TIER_FREE_RAW, { size: 170, state: 2 });
+    const padded = new Uint8Array(192);
+    padded.set(extended, 12);
+    expect(
+      parseWeightsAtaAccount(
+        { owner: token2022Program, data: padded.subarray(12, 12 + 170) },
+        ownerPubkey,
+        { web3 },
+      ),
+    ).toBe(WEIGHTS_TIER_FREE_RAW);
+
+    // Rejection cases: null, wrong program owner, wrong mint, wrong wallet owner, uninitialized state, truncated buffer
+    expect(parseWeightsAtaAccount(null, ownerPubkey, { web3 })).toBe(0n);
+    expect(parseWeightsAtaAccount(undefined, ownerPubkey, { web3 })).toBe(0n);
+    expect(
+      parseWeightsAtaAccount(
+        { owner: classicTokenProgram, data: makeAtaBytes(WEIGHTS_TIER_FREE_RAW) },
+        ownerPubkey,
+        { web3 },
+      ),
+    ).toBe(0n);
+    expect(
+      parseWeightsAtaAccount(
+        { owner: token2022Program, data: makeAtaBytes(WEIGHTS_TIER_FREE_RAW, { mint: otherPubkey }) },
+        ownerPubkey,
+        { web3 },
+      ),
+    ).toBe(0n);
+    expect(
+      parseWeightsAtaAccount(
+        { owner: token2022Program, data: makeAtaBytes(WEIGHTS_TIER_FREE_RAW, { owner: otherPubkey }) },
+        ownerPubkey,
+        { web3 },
+      ),
+    ).toBe(0n);
+    expect(
+      parseWeightsAtaAccount(
+        { owner: token2022Program, data: makeAtaBytes(WEIGHTS_TIER_FREE_RAW, { state: 0 }) },
+        ownerPubkey,
+        { web3 },
+      ),
+    ).toBe(0n);
+    expect(
+      parseWeightsAtaAccount(
+        { owner: token2022Program, data: makeAtaBytes(WEIGHTS_TIER_FREE_RAW, { size: 165 }).subarray(0, 164) },
+        ownerPubkey,
+        { web3 },
+      ),
+    ).toBe(0n);
+
+    // End-to-end non-indexed quoteInscription checks (0%, 50%, 100%, self-recipient, and RPC failure fallback)
+    const [expectedSampleAta] = web3.PublicKey.findProgramAddressSync(
+      [ownerPubkey.toBuffer(), token2022Program.toBuffer(), weightsMint.toBuffer()],
+      associatedProgram,
+    );
+    const [expectedRecipientAta] = web3.PublicKey.findProgramAddressSync(
+      [new web3.PublicKey(APP_FEE_RECIPIENT).toBuffer(), token2022Program.toBuffer(), weightsMint.toBuffer()],
+      associatedProgram,
+    );
+
+    const rpcMethods: string[] = [];
+    let accountLookupMode: "none" | "half" | "free" | "error" = "none";
+    const fetchMock = vi.fn(async (_input: string | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        readonly id?: number;
+        readonly method?: string;
+        readonly params?: readonly unknown[];
+      };
+      const method = String(body.method ?? "");
+      rpcMethods.push(method);
+      if (method === "getMinimumBalanceForRentExemption") {
+        const space = Number(body.params?.[0] ?? 0);
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result: (space + 128) * 2_575 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "getAccountInfo") {
+        if (accountLookupMode === "error") {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, error: { code: -32000, message: "rpc busy" } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        const requestedPubkey = String(body.params?.[0] ?? "");
+        if (requestedPubkey === expectedRecipientAta.toBase58()) {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result: { context: { slot: 1 }, value: null } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        expect(requestedPubkey).toBe(expectedSampleAta.toBase58());
+        if (accountLookupMode === "none") {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result: { context: { slot: 1 }, value: null } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        const rawAmount = accountLookupMode === "free" ? WEIGHTS_TIER_FREE_RAW : WEIGHTS_TIER_HALF_RAW;
+        const dataBase64 = Buffer.from(makeAtaBytes(rawAmount)).toString("base64");
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            result: {
+              context: { slot: 1 },
+              value: {
+                data: [dataBase64, "base64"],
+                executable: false,
+                lamports: 2_039_280,
+                owner: WEIGHTS_TOKEN_PROGRAM_ID,
+                rentEpoch: 0,
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected RPC method: ${method}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const rpcUrl = "https://weights-tiers-rpc.test";
+    accountLookupMode = "none";
+    const quoteNone = await quoteInscription({ byteLength: 2500, owner: SAMPLE_OWNER, rpcUrl });
+    expect(quoteNone.weightsDiscount.checked).toBe(true);
+    expect(quoteNone.cost.feeDiscountPercent).toBe(0);
+    expect(quoteNone.cost.appFeeLamports).toBe(2_000_000);
+
+    accountLookupMode = "half";
+    const quoteHalf = await quoteInscription({ byteLength: 2500, owner: SAMPLE_OWNER, rpcUrl });
+    expect(quoteHalf.weightsDiscount.checked).toBe(true);
+    expect(quoteHalf.weightsDiscount.uiBalance).toBe(100_000);
+    expect(quoteHalf.cost.feeDiscountPercent).toBe(50);
+    expect(quoteHalf.cost.appFeeLamports).toBe(1_000_000);
+
+    accountLookupMode = "free";
+    const quoteFree = await quoteInscription({ byteLength: 2500, owner: SAMPLE_OWNER, rpcUrl });
+    expect(quoteFree.weightsDiscount.checked).toBe(true);
+    expect(quoteFree.weightsDiscount.uiBalance).toBe(1_000_000);
+    expect(quoteFree.cost.feeDiscountPercent).toBe(100);
+    expect(quoteFree.cost.appFeeLamports).toBe(0);
+
+    accountLookupMode = "none";
+    const quoteSelf = await quoteInscription({ byteLength: 2500, owner: APP_FEE_RECIPIENT, rpcUrl });
+    expect(quoteSelf.cost.baseAppFeeLamports).toBe(0);
+    expect(quoteSelf.cost.appFeeLamports).toBe(0);
+    expect(quoteSelf.cost.feeDiscountPercent).toBe(0);
+
+    accountLookupMode = "error";
+    const quoteErr = await quoteInscription({ byteLength: 2500, owner: SAMPLE_OWNER, rpcUrl });
+    expect(quoteErr.weightsDiscount.checked).toBe(false);
+    expect(quoteErr.cost.feeDiscountPercent).toBe(0);
+    expect(quoteErr.cost.appFeeLamports).toBe(2_000_000);
+
+    // Strictly non-indexed RPC methods only
+    expect(rpcMethods).not.toContain("getTokenAccountsByOwner");
+    expect(rpcMethods).not.toContain("getParsedTokenAccountsByOwner");
+    const inscribeSrc = fs.readFileSync(path.resolve(import.meta.dirname, "../src/iq-inscribe.ts"), "utf8");
+    expect(inscribeSrc).not.toMatch(/getTokenAccountsByOwner|getParsedTokenAccountsByOwner/);
   });
 
   it("builds exact IQ Profile, Board, bare /img/<sig>, NFT, and Solscan links", () => {
@@ -2082,7 +2364,7 @@ describe("IQ profile inscription and Solana wallet layer", () => {
       .split("\n")
       .filter((line) => /^\s*import\s+(?!type\b)/.test(line))
       .join("\n");
-    expect(appStaticImports).not.toMatch(/ImageStudio|MusicStudio|sdxs-engine|sd-turbo-engine|sdxs-stage-worker|onnx-stream-split/);
+    expect(appStaticImports).not.toMatch(/ImageStudio|MusicStudio|sdxs-engine|sd-turbo-engine|upscale-engine|sdxs-stage-worker|onnx-stream-split/);
 
     // Built bundle verification when dist/assets exists.
     const assetsDir = path.join(rootDir, "dist", "assets");
@@ -2090,16 +2372,20 @@ describe("IQ profile inscription and Solana wallet layer", () => {
       const files = fs.readdirSync(assetsDir);
       const indexChunks = files.filter((f) => /^index-.*\.js$/.test(f));
       const sdxsEngineChunks = files.filter((f) => /^sdxs-engine-.*\.js$/.test(f));
-      const sdTurboEngineChunks = files.filter((f) => /^sd-turbo-engine-.*\.js$/.test(f));
+      const upscaleEngineChunks = files.filter((f) => /^upscale-engine-.*\.js$/.test(f));
       const inscribeModalChunks = files.filter((f) => /^InscribeModal-.*\.js$/.test(f));
       const stageWorkerChunks = files.filter((f) => /^sdxs-stage-worker-.*\.js$/.test(f));
+      const upscaleWorkerChunks = files.filter((f) => /^upscale-worker-.*\.js$/.test(f));
+      const pocketTtsWorkerChunks = files.filter((f) => /^pocket-tts-worker-.*\.js$/.test(f));
       const visionWorkerChunks = files.filter((f) => /^vision-worker-.*\.js$/.test(f));
       const musicWorkerChunks = files.filter((f) => /^music-worker-.*\.js$/.test(f));
       expect(indexChunks.length).toBeGreaterThan(0);
       expect(sdxsEngineChunks.length).toBeGreaterThan(0);
-      expect(sdTurboEngineChunks.length).toBeGreaterThan(0);
+      expect(upscaleEngineChunks.length).toBeGreaterThan(0);
       expect(inscribeModalChunks.length).toBeGreaterThan(0);
       expect(stageWorkerChunks.length).toBeGreaterThan(0);
+      expect(upscaleWorkerChunks.length).toBeGreaterThan(0);
+      expect(pocketTtsWorkerChunks.length).toBeGreaterThan(0);
       expect(visionWorkerChunks.length).toBeGreaterThan(0);
       expect(musicWorkerChunks.length).toBeGreaterThan(0);
 
@@ -2115,7 +2401,7 @@ describe("IQ profile inscription and Solana wallet layer", () => {
         expect(content).not.toContain("vendor-buffer");
       }
 
-      for (const file of [...indexChunks, ...sdxsEngineChunks, ...sdTurboEngineChunks, ...inscribeModalChunks]) {
+      for (const file of [...indexChunks, ...sdxsEngineChunks, ...upscaleEngineChunks, ...inscribeModalChunks]) {
         const content = fs.readFileSync(path.join(assetsDir, file), "utf8");
         expect(content).not.toContain("@solana/web3.js");
         expect(content).not.toContain("iq6900-codein-feed-v1");

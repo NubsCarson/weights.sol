@@ -16,6 +16,7 @@ import {
   PauseIcon,
   PlayIcon,
   RefreshIcon,
+  SparkleIcon,
   StopSquareIcon,
   UploadIcon,
   VolumeIcon,
@@ -252,25 +253,39 @@ function formatGenMs(ms: number): string {
   return r < 1000 ? `${r} ms` : `${(r / 1000).toFixed(2)} s`;
 }
 
+export interface InlineUpscaleProgress {
+  readonly percent: number;
+  readonly label: string;
+}
+
 function InlineImageCard({
   image,
   messageId,
   disabled,
+  canUpscale,
+  upscaleProgress,
+  onUpscale,
   onInscribe,
   onRegenerate,
 }: {
   readonly image: GeneratedImagePayload;
   readonly messageId: string;
   readonly disabled: boolean;
+  readonly canUpscale?: boolean;
+  readonly upscaleProgress?: InlineUpscaleProgress | null;
+  readonly onUpscale?: (messageId: string, item: GeneratedImagePayload) => void;
   readonly onInscribe?: (messageId: string, item: GeneratedImagePayload) => void;
   readonly onRegenerate?: (prompt: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
 
+  const imgWidth = image.width ?? 512;
+  const imgHeight = image.height ?? 512;
+
   function handleDownload() {
     const link = document.createElement("a");
     link.href = image.objectUrl;
-    link.download = `weights-${image.modelId}-${image.seed}.png`;
+    link.download = `weights-${image.modelId}${image.upscaled ? `-${image.upscaled.scale}x` : ""}-${image.seed}.png`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -287,18 +302,54 @@ function InlineImageCard({
     }
   }
 
+  const modelLabel =
+    image.modelId === "sd-turbo-4step"
+      ? "SD-Turbo · 4 steps"
+      : image.vaeQuality === "hd"
+        ? "SDXS-512 HD · 1 step"
+        : "SDXS-512 · 1 step";
+
   return (
     <div className="inline-media-card inline-image-card" data-testid="inline-generated-image">
       <div className="inline-image-frame">
         <img
           src={image.objectUrl}
           alt={image.prompt}
-          width={512}
-          height={512}
+          width={imgWidth}
+          height={imgHeight}
           className="inline-image-output"
           data-testid="generated-image-output"
         />
+        {image.upscaled ? (
+          <span className="inline-image-dim-badge" data-testid="image-dimensions-badge">
+            {imgWidth}x{imgHeight} · {image.upscaled.scale}x HD
+          </span>
+        ) : null}
       </div>
+
+      {upscaleProgress ? (
+        <div
+          className="inline-upscale-progress"
+          role="status"
+          aria-live="polite"
+          data-testid="upscale-progress"
+        >
+          <div className="inline-progress-head">
+            <span className="thinking-orb" aria-hidden="true" />
+            <span className="inline-progress-label">{upscaleProgress.label}</span>
+            <span className="inline-progress-detail">
+              {Math.max(0, Math.min(100, Math.round(upscaleProgress.percent)))}%
+            </span>
+          </div>
+          <div className="load-progress-track">
+            <div
+              className="load-progress-fill"
+              style={{ width: `${Math.max(5, Math.min(100, upscaleProgress.percent))}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
+
       <div className="inline-media-actions">
         {onInscribe ? (
           <button
@@ -308,12 +359,29 @@ function InlineImageCard({
                 ? "image-action-btn image-action-btn-inscribed"
                 : "image-action-btn image-action-btn-inscribe"
             }
-            disabled={disabled}
+            disabled={disabled || Boolean(upscaleProgress)}
             data-testid="btn-inscribe-profile"
             onClick={() => onInscribe(messageId, image)}
           >
             {image.inscription ? <CheckIcon size={13} /> : <UploadIcon size={13} />}
             <span>{image.inscription ? "Inscribed" : "Inscribe to Profile"}</span>
+          </button>
+        ) : null}
+        {canUpscale && onUpscale && !image.upscaled ? (
+          <button
+            type="button"
+            className="image-action-btn"
+            disabled={disabled || Boolean(upscaleProgress)}
+            data-testid="btn-upscale-4x"
+            title="Upscale 4x offline with Real-ESRGAN"
+            onClick={() => onUpscale(messageId, image)}
+          >
+            <SparkleIcon size={13} />
+            <span>
+              {upscaleProgress
+                ? `4x HD · ${Math.max(0, Math.min(100, Math.round(upscaleProgress.percent)))}%`
+                : "4x HD"}
+            </span>
           </button>
         ) : null}
         <button
@@ -333,7 +401,7 @@ function InlineImageCard({
           <button
             type="button"
             className="image-action-btn"
-            disabled={disabled}
+            disabled={disabled || Boolean(upscaleProgress)}
             onClick={() => onRegenerate(image.prompt)}
           >
             <RefreshIcon size={13} />
@@ -343,8 +411,9 @@ function InlineImageCard({
       </div>
       <div className="msg-assistant-footer">
         <span className="msg-meta" data-testid="image-gen-time">
-          {image.modelId === "sd-turbo-4step" ? "SD-Turbo · 4 steps" : "SDXS-512 · 1 step"} ·{" "}
-          {formatGenMs(image.elapsedMs)} · {image.backend === "webgpu" ? "WebGPU" : "WASM"}
+          {image.upscaled
+            ? `${modelLabel} · ${imgWidth}x${imgHeight} · ${image.upscaled.scale}x HD (${formatGenMs(image.upscaled.elapsedMs)}) · ${image.upscaled.backend === "webgpu" ? "WebGPU" : "WASM"}`
+            : `${modelLabel} · ${imgWidth}x${imgHeight} · ${formatGenMs(image.elapsedMs)} · ${image.backend === "webgpu" ? "WebGPU" : "WASM"}`}
         </span>
       </div>
     </div>
@@ -482,7 +551,10 @@ export function MessageView({
   message,
   isSpeaking = false,
   isBusy = false,
+  canUpscaleImage = false,
+  upscaleProgress = null,
   onToggleSpeak,
+  onUpscaleImage,
   onInscribeMedia,
   onRegenerateImage,
   onVariationAudio,
@@ -490,7 +562,10 @@ export function MessageView({
   readonly message: ChatMessage;
   readonly isSpeaking?: boolean;
   readonly isBusy?: boolean;
+  readonly canUpscaleImage?: boolean;
+  readonly upscaleProgress?: InlineUpscaleProgress | null;
   readonly onToggleSpeak?: (message: ChatMessage) => void;
+  readonly onUpscaleImage?: (messageId: string, item: GeneratedImagePayload) => void;
   readonly onInscribeMedia?: (
     messageId: string,
     item: GeneratedImagePayload | GeneratedAudioPayload,
@@ -632,6 +707,9 @@ export function MessageView({
               image={message.generatedImage}
               messageId={message.id}
               disabled={isBusy}
+              canUpscale={canUpscaleImage}
+              upscaleProgress={upscaleProgress}
+              onUpscale={onUpscaleImage}
               onInscribe={onInscribeMedia}
               onRegenerate={onRegenerateImage}
             />

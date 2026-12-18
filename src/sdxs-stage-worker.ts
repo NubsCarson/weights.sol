@@ -56,6 +56,7 @@ export interface RunStageRequest {
   readonly extDataPath?: string;
   readonly extDataOpfsName?: string;
   readonly graphOpt: "disabled" | "basic" | "all";
+  readonly preferredOutputName?: string;
   readonly feeds: Readonly<Record<string, SerializedStageFeed>>;
 }
 
@@ -708,7 +709,10 @@ async function handleRunStage(req: RunStageRequest): Promise<void> {
       }
 
       outMap = await session.run(ortFeeds, { logSeverityLevel: 3 });
-      const outName = Object.keys(outMap)[0];
+      const outName =
+        req.preferredOutputName && req.preferredOutputName in outMap
+          ? req.preferredOutputName
+          : Object.keys(outMap)[0];
       const outTensor = outMap[outName];
       const copied = new Float32Array(outTensor.data as Float32Array);
       const dims = [...outTensor.dims];
@@ -720,10 +724,12 @@ async function handleRunStage(req: RunStageRequest): Promise<void> {
           // Ignore already disposed tensor
         }
       }
-      try {
-        outTensor.dispose?.();
-      } catch {
-        // Ignore already disposed tensor
+      for (const tensor of Object.values(outMap)) {
+        try {
+          tensor.dispose?.();
+        } catch {
+          // Ignore already disposed tensor
+        }
       }
       outMap = null;
 

@@ -11,6 +11,16 @@ export const IQ_PROGRAM_ID = "9KLLchQVJpGkw4jPuUmnvqESdR7mtNCYr3qS4iQLabs";
 export const IQ_DB_ROOT_LABEL = "iq6900-codein-feed-v1";
 export const IQ_FEED_TABLE_LABEL = "global-feed";
 export const IQ_FEED_TABLE_PDA = "3p1BeC2h2YeR51n4yGp4shv21P6QQ6q6phev2JDN54gA";
+export const APP_FEE_RECIPIENT = "USA8NNstrV9SpjqhGXpnPJNhEJsRF835LbFCZtbb5u7";
+export const APP_FEE_LAMPORTS = 2_000_000;
+export const WEIGHTS_TOKEN_MINT = "9vv3fTog9tHyUV14QyxoRf1zT8WaerH7pLfCbYj6pump";
+export const WEIGHTS_TOKEN_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+export const ASSOCIATED_TOKEN_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+export const WEIGHTS_TOKEN_DECIMALS = 6;
+export const WEIGHTS_TIER_HALF_TOKENS = 100_000;
+export const WEIGHTS_TIER_FREE_TOKENS = 1_000_000;
+export const WEIGHTS_TIER_HALF_RAW = BigInt(WEIGHTS_TIER_HALF_TOKENS) * 1_000_000n;
+export const WEIGHTS_TIER_FREE_RAW = BigInt(WEIGHTS_TIER_FREE_TOKENS) * 1_000_000n;
 export const IQ_BURNER_DERIVE_MESSAGE =
   "IQ6900 code-in burner v1. Sign to unlock your inscription wallet. This costs nothing and never leaves your browser.";
 export const GATEWAY_NOTIFY_URLS = [
@@ -48,11 +58,23 @@ export interface EncodedInscriptionImage {
   readonly chunks: number;
 }
 
+export type WeightsFeeDiscountPercent = 0 | 50 | 100;
+
+export interface WeightsFeeDiscount {
+  readonly checked: boolean;
+  readonly rawBalance: bigint;
+  readonly uiBalance: number;
+  readonly discountPercent: WeightsFeeDiscountPercent;
+}
+
 export interface InscriptionCostEstimate {
   readonly chunks: number;
   readonly method: "inline" | "linked-list" | "session";
   readonly networkLamports: number;
   readonly protocolFeeLamports: number;
+  readonly baseAppFeeLamports: number;
+  readonly appFeeLamports: number;
+  readonly feeDiscountPercent: WeightsFeeDiscountPercent;
   readonly sessionRentLamports: number;
   readonly initRentLamports: number;
   readonly estimatedSpentLamports: number;
@@ -62,6 +84,7 @@ export interface InscriptionCostEstimate {
 
 export interface InscriptionQuote {
   readonly cost: InscriptionCostEstimate;
+  readonly weightsDiscount: WeightsFeeDiscount;
   readonly burnerChecked: boolean;
   readonly isReturningUser: boolean | null;
   readonly burnerBalanceLamports: number;
@@ -182,12 +205,75 @@ export function buildFeedImageRow(
   return { row, json, byteLength };
 }
 
+export function resolveWeightsFeeDiscount(rawBalance: bigint, checked = true): WeightsFeeDiscount {
+  const safeRaw = rawBalance > 0n ? rawBalance : 0n;
+  const discountPercent: WeightsFeeDiscountPercent =
+    safeRaw >= WEIGHTS_TIER_FREE_RAW ? 100 : safeRaw >= WEIGHTS_TIER_HALF_RAW ? 50 : 0;
+  return {
+    checked,
+    rawBalance: safeRaw,
+    uiBalance: Number(safeRaw) / 10 ** WEIGHTS_TOKEN_DECIMALS,
+    discountPercent,
+  };
+}
+
+export function applyWeightsFeeDiscount(
+  baseLamports: number,
+  discountPercent: WeightsFeeDiscountPercent,
+): number {
+  const safeBase = Math.max(0, Math.floor(baseLamports));
+  if (discountPercent === 100) return 0;
+  if (discountPercent === 50) return Math.floor(safeBase / 2);
+  return safeBase;
+}
+
+export function parseWeightsAtaAccount(
+  account: { readonly owner: PublicKey; readonly data: Uint8Array } | null | undefined,
+  ownerPubkey: PublicKey,
+  deps: Pick<SolanaDeps, "web3">,
+): bigint {
+  if (!account) return 0n;
+  const tokenProgram = new deps.web3.PublicKey(WEIGHTS_TOKEN_PROGRAM_ID);
+  if (!account.owner.equals(tokenProgram)) return 0n;
+  const data = account.data;
+  if (!data || data.byteLength < 165 || data[108] === 0) return 0n;
+  const mintBytes = new deps.web3.PublicKey(WEIGHTS_TOKEN_MINT).toBytes();
+  const ownerBytes = ownerPubkey.toBytes();
+  for (let i = 0; i < 32; i += 1) {
+    if (data[i] !== mintBytes[i] || data[32 + i] !== ownerBytes[i]) return 0n;
+  }
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  return view.getBigUint64(64, true);
+}
+
+async function readWeightsFeeDiscount(
+  connection: Connection,
+  ownerPubkey: PublicKey,
+  deps: Pick<SolanaDeps, "web3">,
+): Promise<WeightsFeeDiscount> {
+  try {
+    const mint = new deps.web3.PublicKey(WEIGHTS_TOKEN_MINT);
+    const tokenProgram = new deps.web3.PublicKey(WEIGHTS_TOKEN_PROGRAM_ID);
+    const associatedProgram = new deps.web3.PublicKey(ASSOCIATED_TOKEN_PROGRAM_ID);
+    const [ata] = deps.web3.PublicKey.findProgramAddressSync(
+      [ownerPubkey.toBuffer(), tokenProgram.toBuffer(), mint.toBuffer()],
+      associatedProgram,
+    );
+    const info = await connection.getAccountInfo(ata, "confirmed");
+    return resolveWeightsFeeDiscount(parseWeightsAtaAccount(info, ownerPubkey, deps), true);
+  } catch {
+    return resolveWeightsFeeDiscount(0n, false);
+  }
+}
+
 export function estimateInscriptionCost(
   byteLength: number,
   options?: {
     readonly accountRent?: number;
     readonly sessionRent?: number;
     readonly rentMin?: number;
+    readonly appFeeLamports?: number;
+    readonly feeDiscountPercent?: WeightsFeeDiscountPercent;
   },
 ): InscriptionCostEstimate {
   const chunks = countInscriptionChunks(byteLength);
@@ -203,13 +289,16 @@ export function estimateInscriptionCost(
     method = "linked-list";
     protocolFeeLamports = 3_000_000;
   }
+  const feeDiscountPercent = options?.feeDiscountPercent ?? 0;
+  const baseAppFeeLamports = Math.max(0, options?.appFeeLamports ?? APP_FEE_LAMPORTS);
+  const appFeeLamports = applyWeightsFeeDiscount(baseAppFeeLamports, feeDiscountPercent);
   const resolvedRentMin = options?.rentMin ?? DEFAULT_RENT_MIN;
   const resolvedSessionRent = options?.sessionRent ?? DEFAULT_SESSION_RENT;
   const sessionRentLamports = chunks >= LINKED_LIST_THRESHOLD ? resolvedSessionRent : 0;
   const initRentLamports = Math.max(0, options?.accountRent ?? DEFAULT_INIT_RENT);
   const networkLamports = (chunks + 2) * TX_FEE;
   const estimatedSpentLamports =
-    networkLamports + protocolFeeLamports + sessionRentLamports + initRentLamports;
+    networkLamports + protocolFeeLamports + appFeeLamports + sessionRentLamports + initRentLamports;
   const cushionLamports = resolvedRentMin + FUNDING_MARGIN;
   const totalFundingLamports = estimatedSpentLamports + cushionLamports;
   return {
@@ -217,6 +306,9 @@ export function estimateInscriptionCost(
     method,
     networkLamports,
     protocolFeeLamports,
+    baseAppFeeLamports,
+    appFeeLamports,
+    feeDiscountPercent,
     sessionRentLamports,
     initRentLamports,
     estimatedSpentLamports,
@@ -667,34 +759,95 @@ async function topUpBurner(
   }
 }
 
+async function settleAndSweepBurnerInternal(
+  connection: Connection,
+  burner: Keypair,
+  ownerPubkey: PublicKey,
+  appFeeLamports: number,
+  rentMin: number,
+  deps: SolanaDeps,
+): Promise<{ readonly refundedLamports: number; readonly appFeePaidLamports: number }> {
+  const balance = await connection.getBalance(burner.publicKey);
+  if (balance <= TX_FEE) return { refundedLamports: 0, appFeePaidLamports: 0 };
+
+  const feeRecipient = new deps.web3.PublicKey(APP_FEE_RECIPIENT);
+  let appFeeToSend = 0;
+  if (
+    appFeeLamports > 0 &&
+    !ownerPubkey.equals(feeRecipient) &&
+    !burner.publicKey.equals(feeRecipient) &&
+    balance >= TX_FEE + appFeeLamports
+  ) {
+    try {
+      const payeeInfo = await connection.getAccountInfo(feeRecipient, "confirmed");
+      const validPayee =
+        (!payeeInfo && appFeeLamports >= rentMin) ||
+        Boolean(
+          payeeInfo &&
+            payeeInfo.owner.equals(deps.web3.SystemProgram.programId) &&
+            payeeInfo.data.length === 0 &&
+            payeeInfo.lamports + appFeeLamports >= rentMin,
+        );
+      if (validPayee) {
+        appFeeToSend = appFeeLamports;
+      }
+    } catch {
+      appFeeToSend = 0;
+    }
+  }
+
+  const refundLamports = Math.max(0, balance - TX_FEE - appFeeToSend);
+  if (appFeeToSend === 0 && refundLamports === 0) {
+    return { refundedLamports: 0, appFeePaidLamports: 0 };
+  }
+
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
+  const tx = new deps.web3.Transaction({
+    recentBlockhash: blockhash,
+    feePayer: burner.publicKey,
+  });
+  if (appFeeToSend > 0) {
+    tx.add(
+      deps.web3.SystemProgram.transfer({
+        fromPubkey: burner.publicKey,
+        toPubkey: feeRecipient,
+        lamports: appFeeToSend,
+      }),
+    );
+  }
+  if (refundLamports > 0) {
+    tx.add(
+      deps.web3.SystemProgram.transfer({
+        fromPubkey: burner.publicKey,
+        toPubkey: ownerPubkey,
+        lamports: refundLamports,
+      }),
+    );
+  }
+  tx.sign(burner);
+  const sig = await sendRawBytes(connection, new Uint8Array(tx.serialize()));
+  const confirmed = await confirmOrCheck(connection, sig, blockhash, lastValidBlockHeight);
+  if (!confirmed) {
+    throw new Error(`Settlement transfer ${sig} was not confirmed yet. Check Solscan before retrying.`);
+  }
+  return { refundedLamports: refundLamports, appFeePaidLamports: appFeeToSend };
+}
+
 async function sweepBurnerInternal(
   connection: Connection,
   burner: Keypair,
   ownerPubkey: PublicKey,
   deps: SolanaDeps,
 ): Promise<number> {
-  const balance = await connection.getBalance(burner.publicKey);
-  if (balance <= TX_FEE) return 0;
-
-  const refundLamports = balance - TX_FEE;
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
-  const tx = new deps.web3.Transaction({
-    recentBlockhash: blockhash,
-    feePayer: burner.publicKey,
-  }).add(
-    deps.web3.SystemProgram.transfer({
-      fromPubkey: burner.publicKey,
-      toPubkey: ownerPubkey,
-      lamports: refundLamports,
-    }),
+  const { refundedLamports } = await settleAndSweepBurnerInternal(
+    connection,
+    burner,
+    ownerPubkey,
+    0,
+    DEFAULT_RENT_MIN,
+    deps,
   );
-  tx.sign(burner);
-  const sig = await sendRawBytes(connection, new Uint8Array(tx.serialize()));
-  const confirmed = await confirmOrCheck(connection, sig, blockhash, lastValidBlockHeight);
-  if (!confirmed) {
-    throw new Error(`Refund transfer ${sig} was not confirmed yet. Check Solscan before retrying.`);
-  }
-  return refundLamports;
+  return refundedLamports;
 }
 
 async function notifyGateways(
@@ -731,17 +884,21 @@ export async function quoteInscription({
   readonly rpcUrl?: string;
 }): Promise<InscriptionQuote> {
   const resolvedRpc = sanitizeHttpUrl(rpcUrl, DEFAULT_SOLANA_RPC);
-  const baseline = await fetchLiveRentBaseline(resolvedRpc);
   const cachedBurner = owner ? burnerCache.get(owner) : undefined;
 
-  if (!cachedBurner) {
+  if (!owner) {
+    const baseline = await fetchLiveRentBaseline(resolvedRpc);
+    const weightsDiscount = resolveWeightsFeeDiscount(0n, false);
     const cost = estimateInscriptionCost(byteLength, {
       accountRent: baseline.initRent,
       sessionRent: baseline.sessionRent,
       rentMin: baseline.rentMin,
+      appFeeLamports: APP_FEE_LAMPORTS,
+      feeDiscountPercent: weightsDiscount.discountPercent,
     });
     return {
       cost,
+      weightsDiscount,
       burnerChecked: false,
       isReturningUser: null,
       burnerBalanceLamports: 0,
@@ -749,18 +906,47 @@ export async function quoteInscription({
     };
   }
 
-  const { connection, deps } = await createConnection(resolvedRpc);
-  const [accountRent, burnerBalanceLamports] = await Promise.all([
+  const [{ connection, deps }, baseline] = await Promise.all([
+    createConnection(resolvedRpc),
+    fetchLiveRentBaseline(resolvedRpc),
+  ]);
+  const ownerPubkey = new deps.web3.PublicKey(owner);
+  const baseAppFee = ownerPubkey.toBase58() === APP_FEE_RECIPIENT ? 0 : APP_FEE_LAMPORTS;
+
+  if (!cachedBurner) {
+    const weightsDiscount = await readWeightsFeeDiscount(connection, ownerPubkey, deps);
+    const cost = estimateInscriptionCost(byteLength, {
+      accountRent: baseline.initRent,
+      sessionRent: baseline.sessionRent,
+      rentMin: baseline.rentMin,
+      appFeeLamports: baseAppFee,
+      feeDiscountPercent: weightsDiscount.discountPercent,
+    });
+    return {
+      cost,
+      weightsDiscount,
+      burnerChecked: false,
+      isReturningUser: null,
+      burnerBalanceLamports: 0,
+      topUpShortfallLamports: cost.totalFundingLamports,
+    };
+  }
+
+  const [accountRent, burnerBalanceLamports, weightsDiscount] = await Promise.all([
     getLiveAccountRent(connection, cachedBurner.publicKey, deps),
     connection.getBalance(cachedBurner.publicKey),
+    readWeightsFeeDiscount(connection, ownerPubkey, deps),
   ]);
   const cost = estimateInscriptionCost(byteLength, {
     accountRent,
     sessionRent: baseline.sessionRent,
     rentMin: baseline.rentMin,
+    appFeeLamports: baseAppFee,
+    feeDiscountPercent: weightsDiscount.discountPercent,
   });
   return {
     cost,
+    weightsDiscount,
     burnerChecked: true,
     isReturningUser: accountRent === 0,
     burnerBalanceLamports,
@@ -808,14 +994,18 @@ export async function inscribeImageToProfile({
   });
 
   const { row, json: rowJson, byteLength } = buildFeedImageRow(encoded.dataUrl, owner);
-  const [baseline, accountRent] = await Promise.all([
+  const [baseline, accountRent, weightsDiscount] = await Promise.all([
     fetchLiveRentBaseline(resolvedRpc),
     getLiveAccountRent(connection, burner.publicKey, deps),
+    readWeightsFeeDiscount(connection, ownerPubkey, deps),
   ]);
+  const baseAppFee = ownerPubkey.toBase58() === APP_FEE_RECIPIENT ? 0 : APP_FEE_LAMPORTS;
   const cost = estimateInscriptionCost(byteLength, {
     accountRent,
     sessionRent: baseline.sessionRent,
     rentMin: baseline.rentMin,
+    appFeeLamports: baseAppFee,
+    feeDiscountPercent: weightsDiscount.discountPercent,
   });
 
   const funded = await topUpBurner(
@@ -889,6 +1079,8 @@ export async function inscribeImageToProfile({
         accountRent: retryAccountRent,
         sessionRent: baseline.sessionRent,
         rentMin: baseline.rentMin,
+        appFeeLamports: baseAppFee,
+        feeDiscountPercent: weightsDiscount.discountPercent,
       });
       await topUpBurner(
         connection,
@@ -910,12 +1102,17 @@ export async function inscribeImageToProfile({
     totalChunks: cost.chunks,
   });
 
-  const refundedLamports = await sweepBurnerInternal(connection, burner, ownerPubkey, deps).catch(
-    (error) => {
-      console.warn("[iq-inscribe] burner sweep skipped:", (error as Error)?.message ?? error);
-      return 0;
-    },
-  );
+  const { refundedLamports } = await settleAndSweepBurnerInternal(
+    connection,
+    burner,
+    ownerPubkey,
+    cost.appFeeLamports,
+    baseline.rentMin,
+    deps,
+  ).catch((error) => {
+    console.warn("[iq-inscribe] burner settle/sweep skipped:", (error as Error)?.message ?? error);
+    return { refundedLamports: 0, appFeePaidLamports: 0 };
+  });
 
   onProgress?.({
     stage: "notifying",

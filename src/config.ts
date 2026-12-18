@@ -1,4 +1,12 @@
-import type { ModelEntry, SdxsAssetSpec, VoiceAssetSpec, VoiceTtsModelSpec } from "./types.ts";
+import type {
+  ModelEntry,
+  PocketTtsModelSpec,
+  SdxsAssetSpec,
+  SdxsFullVaeAssetSpec,
+  UpscalerModelSpec,
+  VoiceAssetSpec,
+  VoiceTtsModelSpec,
+} from "./types.ts";
 
 export const SITE_DOMAIN = "weights.sol";
 export const FOREVER_MAGNET_URL = "https://forevermagnet.sol.site";
@@ -91,6 +99,101 @@ export const SDXS_IMAGE_MODEL = {
     },
   ] as readonly SdxsAssetSpec[],
 } as const;
+
+export const SDXS_FULL_VAE_ASSET: SdxsFullVaeAssetSpec = {
+  key: "fullVaeDecoder",
+  filename: "vae_decoder_full.onnx",
+  label: "Full AutoencoderKL VAE (INT8)",
+  bytes: 49_705_130,
+  sha256: "1295d9bb8c10509f7768bc5bfb2e31dbb94790e298b90fe6dbfa2221432178d1",
+  localPath: "./local-models/sdxs/vae_decoder_full.onnx",
+  sourceSig: "2HPE11Xn1pwj5GvtAbdXYqkHKqktixZ3G7w66QpurdUzk2wjLpLz3qyBK5FGeVidQ9Jo9dq1nKAsgzs73MMUAv9k",
+};
+
+export const REALESRGAN_UPSCALER_MODEL: UpscalerModelSpec = {
+  id: "realesrgan-x4-cmint8",
+  displayName: "Real-ESRGAN 4x HD (INT8)",
+  shortName: "Real-ESRGAN 4x",
+  nativeScale: 4,
+  summary:
+    "Tiled 4x RRDBNet-23 super-resolution (16.3 MiB INT8 ONNX) running locally via WebGPU or WASM.",
+  totalBytes: 17_091_350,
+  model: {
+    key: "realesrgan_x4",
+    filename: "realesrgan_x4.onnx",
+    label: "Real-ESRGAN 4x (INT8)",
+    bytes: 17_091_350,
+    sha256: "067e8a2774d6232bf3f6e59be5ea2e1a86b9b44936bba4b8a106d44fe3b3f991",
+    localPath: "./local-models/realesrgan/realesrgan_x4.onnx",
+    sourceSig: "fJ9vqXbXnSPZZHdgKRNeubZyPE72hi51g7mrqfvtgv5AeNhUME6JQv8G6xuFgeFtSDjofiVXPYGgu38bFWMX9nd",
+  },
+};
+
+export const POCKET_TTS_CLONE_MODEL: PocketTtsModelSpec = {
+  id: "pocket-tts-100m-int8",
+  displayName: "Pocket-TTS 100M (Voice Clone)",
+  shortName: "Pocket-TTS",
+  tagline: "5s offline voice cloning · ~2.0x realtime on WASM",
+  sampleRate: 24_000,
+  frameRate: 12.5,
+  conditioningDim: 1_024,
+  maxReferenceSec: 5.0,
+  totalBytes: 124_440 + 20_779_616 + 16_388_344 + 76_341_079 + 9_962_530 + 22_684_077,
+  meta: {
+    key: "pocket_tts_meta",
+    filename: "pocket-tts-meta.json",
+    label: "Pocket-TTS tokenizer & state metadata",
+    bytes: 124_440,
+    sha256: "d2aa00a4cdfcabc1a3304b2a4c9dae00747edf77dca953f4288b71dd492d1729",
+    localPath: "./local-models/pocket-tts/pocket-tts-meta.json",
+    sourceSig: "2nfvsTpVVuvfmi31opsJkBFjAxmfgMkz8FjvdKfztxLtFPHFYXQuQWgMhbwt1LxZD6jW1mZzxTB9zGc8oCSCggQj",
+  },
+  mimiEncoder: {
+    key: "pocket_tts_mimi_encoder",
+    filename: "mimi_encoder_int8.onnx",
+    label: "Mimi voice encoder (INT8)",
+    bytes: 20_779_616,
+    sha256: "abb46f1ad0b83c3840fe38c3652ab0eda7d1d97a63f1953bbbff5d04d8f4c855",
+    localPath: "./local-models/pocket-tts/mimi_encoder_int8.onnx",
+    sourceSig: "65MA2eZ7TPZND1PkeTEp9X1itoGzj8nRH67aVU6APMjob6J9F5nhxd8jDjAetwJBszx1BoYcrx7tHUkyH4a1VjFm",
+  },
+  textConditioner: {
+    key: "pocket_tts_text_conditioner",
+    filename: "text_conditioner.onnx",
+    label: "Pocket-TTS text conditioner",
+    bytes: 16_388_344,
+    sha256: "4ecee995fb69f85c7a7493d11f7b5ee15d9950facc7ab3f5c9c49ef1e03847bb",
+    localPath: "./local-models/pocket-tts/text_conditioner.onnx",
+    sourceSig: "4kmXbMuy3rUjrRTmB9dJdKCzPa79kNtWtBzbM7PgmjDzJD7u6uQeRhznwzYSGQVDx1AUF8jT9GP3PUNG7n9s4VQB",
+  },
+  flowLmMain: {
+    key: "pocket_tts_flow_lm_main",
+    filename: "flow_lm_main_int8.onnx",
+    label: "Pocket-TTS Flow-LM main (INT8)",
+    bytes: 76_341_079,
+    sha256: "f9bd8106b79a0192c1c43399ab938fb24900a95c1c599870d75a884e99000116",
+    localPath: "./local-models/pocket-tts/flow_lm_main_int8.onnx",
+    sourceSig: "4pQWuTxC4GfSmiK28hTRfsn4c4dVRJ8NMDCD6Toc7VxPPhmM2So9EAMsdV5yssyycUnkqgb9CMg5r762QsTZiY5Z",
+  },
+  flowLmFlow: {
+    key: "pocket_tts_flow_lm_flow",
+    filename: "flow_lm_flow_int8.onnx",
+    label: "Pocket-TTS Flow-LM flow head (INT8)",
+    bytes: 9_962_530,
+    sha256: "3dd781ee5abee9e195320bf0106bebd6372a852b3b36352524ee78b40554635d",
+    localPath: "./local-models/pocket-tts/flow_lm_flow_int8.onnx",
+    sourceSig: "5QAqcXfJEzokidz5dHv6R9gnAggEoqaaipjEfr6pHcR8jfECXmvBhvaim8FaVFcRKyyerWx4BjJp1UWNzLLWsQ1L",
+  },
+  mimiDecoder: {
+    key: "pocket_tts_mimi_decoder",
+    filename: "mimi_decoder_int8.onnx",
+    label: "Mimi streaming audio decoder (INT8)",
+    bytes: 22_684_077,
+    sha256: "3630450a3297a101792a6ac66619ebc70ab916b265e6220c2afaef8b1673f925",
+    localPath: "./local-models/pocket-tts/mimi_decoder_int8.onnx",
+    sourceSig: "5w2gGvvsNsZ2QNrTC3NuUSwQcngLgXAygx1YJFS854tjRiJ4SVyRGJ6pSMq3Tcs8Zrv14C3PVKcvC1fsPbw8Tkvw",
+  },
+};
 
 export const MOBILE_SAFE_MAX_BYTES = 350 * 1024 * 1024;
 export const DEFAULT_N_CTX = 2048;

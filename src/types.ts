@@ -6,10 +6,18 @@ export type ImageBackend = "webgpu" | "wasm";
 
 export type ImageModelId = "sdxs-512" | "sd-turbo-4step";
 
+export type ImageVaeQuality = "hd" | "fast";
+
 export interface InscribedMediaRecord {
   readonly sig: string;
   readonly owner: string;
   readonly refundedLamports: number;
+}
+
+export interface UpscaledImageMeta {
+  readonly scale: 2 | 4;
+  readonly elapsedMs: number;
+  readonly backend: ImageBackend;
 }
 
 export interface GeneratedImagePayload {
@@ -19,6 +27,10 @@ export interface GeneratedImagePayload {
   readonly modelId: ImageModelId;
   readonly backend: ImageBackend;
   readonly elapsedMs: number;
+  readonly vaeQuality?: ImageVaeQuality;
+  readonly width?: number;
+  readonly height?: number;
+  readonly upscaled?: UpscaledImageMeta;
   readonly blob: Blob;
   readonly objectUrl: string;
   readonly inscription?: InscribedMediaRecord;
@@ -83,6 +95,54 @@ export interface SdxsAssetSpec {
   readonly sha256: string;
   readonly localPath: string;
   readonly sourceSig?: string;
+}
+
+export interface SdxsFullVaeAssetSpec {
+  readonly key: string;
+  readonly filename: string;
+  readonly label: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly localPath: string;
+  readonly sourceSig?: string;
+}
+
+export interface UpscalerAssetSpec {
+  readonly key: string;
+  readonly filename: string;
+  readonly label: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly localPath: string;
+  readonly sourceSig?: string;
+}
+
+export interface UpscalerModelSpec {
+  readonly id: string;
+  readonly displayName: string;
+  readonly shortName: string;
+  readonly nativeScale: 4;
+  readonly summary: string;
+  readonly totalBytes: number;
+  readonly model: UpscalerAssetSpec;
+}
+
+export interface PocketTtsModelSpec {
+  readonly id: "pocket-tts-100m-int8";
+  readonly displayName: string;
+  readonly shortName: string;
+  readonly tagline: string;
+  readonly sampleRate: number;
+  readonly frameRate: number;
+  readonly conditioningDim: number;
+  readonly maxReferenceSec: number;
+  readonly totalBytes: number;
+  readonly meta: VoiceAssetSpec;
+  readonly mimiEncoder: VoiceAssetSpec;
+  readonly textConditioner: VoiceAssetSpec;
+  readonly flowLmMain: VoiceAssetSpec;
+  readonly flowLmFlow: VoiceAssetSpec;
+  readonly mimiDecoder: VoiceAssetSpec;
 }
 
 export interface ModelEntry {

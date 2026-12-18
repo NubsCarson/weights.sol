@@ -59,6 +59,9 @@ import {
   LOCAL_BENCHMARK_MODELS,
   MOBILE_SAFE_MAX_BYTES,
   MUSICGEN_SMALL_MODEL,
+  POCKET_TTS_CLONE_MODEL,
+  REALESRGAN_UPSCALER_MODEL,
+  SDXS_FULL_VAE_ASSET,
   SDXS_IMAGE_MODEL,
   SD_TURBO_IMAGE_MODEL,
   SITE_DOMAIN,
@@ -80,6 +83,7 @@ import {
   formatBytes,
   getModelShortName,
   isLoopbackHost,
+  isValidSignature,
   mergeCatalogWithBoard,
   parseDeepLinkModel,
   resolveModelUrl,
@@ -91,13 +95,18 @@ import type {
   ComposerTool,
   GeneratedAudioPayload,
   GeneratedImagePayload,
-  ImageModelId,
+  ImageVaeQuality,
   InscribedMediaRecord,
   ModelEntry,
   VoiceTtsModelId,
 } from "./types.ts";
 import { cleanTextForVoice } from "./voice-engine.ts";
 import { neuralVoiceRuntime } from "./voice-tts-engine.ts";
+import {
+  pocketTtsEngine,
+  stopPocketPlayback,
+  unloadPocketTts,
+} from "./pocket-tts-engine.ts";
 import { musicRuntime } from "./music-engine.ts";
 import { captureVideoFrameToDataUrl, visionRuntime } from "./vision-engine.ts";
 import { BrowserWeightEngine, type LoadProgressEvent } from "./wllama-engine.ts";
@@ -215,14 +224,35 @@ export function App() {
   });
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
-  const [imageModelId, setImageModelId] = useState<ImageModelId>("sdxs-512");
+  const fullVaeAvailable =
+    isValidSignature(SDXS_FULL_VAE_ASSET.sourceSig?.trim() ?? "") ||
+    Boolean(isLocalPreview && SDXS_FULL_VAE_ASSET.localPath.trim());
+  const upscalerAvailable =
+    isValidSignature(REALESRGAN_UPSCALER_MODEL.model.sourceSig?.trim() ?? "") ||
+    Boolean(isLocalPreview && REALESRGAN_UPSCALER_MODEL.model.localPath.trim());
+  const [imageVaeQuality, setImageVaeQuality] = useState<ImageVaeQuality>(() => {
+    if (!fullVaeAvailable) return "fast";
+    const hasWebGpu = typeof navigator !== "undefined" && "gpu" in navigator;
+    const isLowMemMobile =
+      isMobileViewport() ||
+      (typeof navigator !== "undefined" &&
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
+    return isLowMemMobile && !hasWebGpu ? "fast" : "hd";
+  });
+  const [upscalingState, setUpscalingState] = useState<{
+    readonly messageId: string;
+    readonly percent: number;
+    readonly label: string;
+  } | null>(null);
+  const abortUpscaleRef = useRef<AbortController | null>(null);
+  const upscaleUnloadRef = useRef<(() => Promise<void>) | null>(null);
   const [musicDurationSec, setMusicDurationSec] = useState<number>(5);
   const sdxsEngineRef = useRef<import("./sdxs-engine.ts").SdxsImageEngine | null>(null);
-  const sdTurboEngineRef = useRef<import("./sd-turbo-engine.ts").SdTurboImageEngine | null>(null);
   const createdObjectUrlsRef = useRef<string[]>([]);
   const [inscribeModalState, setInscribeModalState] = useState<{
-    readonly messageId: string;
+    readonly messageId: string | null;
     readonly item: GeneratedImagePayload | GeneratedAudioPayload;
+    readonly onInscribedExtra?: (record: InscribedMediaRecord) => void;
   } | null>(null);
 
   const [voiceModelId, setVoiceModelId] = useState<VoiceTtsModelId>("kokoro-82m-q8");
@@ -351,12 +381,15 @@ export function App() {
       abortBoardRef.current?.abort();
       abortLoadRef.current?.abort();
       abortGenRef.current?.abort();
+      abortUpscaleRef.current?.abort();
       speakMessageAbortRef.current?.abort();
       neuralVoiceRuntime.stopPlayback();
+      stopPocketPlayback();
+      void unloadPocketTts();
       void visionRuntime.unload();
       void engineRef.current?.unload();
       void sdxsEngineRef.current?.unload();
-      void sdTurboEngineRef.current?.unload();
+      void upscaleUnloadRef.current?.();
       void musicRuntime.unload();
       for (const u of createdObjectUrlsRef.current) {
         URL.revokeObjectURL(u);
@@ -444,7 +477,7 @@ export function App() {
   }, [voiceActive, cameraActive, cameraFacing, stopCameraStream]);
 
   const unloadMediaEngines = useCallback(
-    async (keep?: "image-fast" | "image-quality" | "music" | "vision" | "llm") => {
+    async (keep?: "image-fast" | "upscale" | "music" | "vision" | "llm") => {
       const tasks: Promise<unknown>[] = [];
       if (keep !== "llm") {
         tasks.push(engineRef.current?.unload().catch(() => {}) ?? Promise.resolve());
@@ -456,8 +489,8 @@ export function App() {
       if (keep !== "image-fast") {
         tasks.push(sdxsEngineRef.current?.unload().catch(() => {}) ?? Promise.resolve());
       }
-      if (keep !== "image-quality") {
-        tasks.push(sdTurboEngineRef.current?.unload().catch(() => {}) ?? Promise.resolve());
+      if (keep !== "upscale" && keep !== "image-fast") {
+        tasks.push(upscaleUnloadRef.current?.().catch(() => {}) ?? Promise.resolve());
       }
       if (keep !== "music") {
         tasks.push(musicRuntime.unload().catch(() => {}));
@@ -481,59 +514,6 @@ export function App() {
     }
     window.setTimeout(() => textareaRef.current?.focus(), 20);
   }
-
-  const handleToggleSpeakMessage = useCallback(
-    (msg: ChatMessage) => {
-      if (speakingMessageId === msg.id) {
-        speakMessageAbortRef.current?.abort();
-        speakMessageAbortRef.current = null;
-        neuralVoiceRuntime.stopPlayback();
-        setSpeakingMessageId(null);
-        return;
-      }
-      speakMessageAbortRef.current?.abort();
-      const controller = new AbortController();
-      speakMessageAbortRef.current = controller;
-      const clean = cleanTextForVoice(msg.content);
-      if (!clean) return;
-      setSpeakingMessageId(msg.id);
-      void neuralVoiceRuntime
-        .speakStreaming({
-          text: clean,
-          modelId: voiceModelId,
-          voiceId: voicePresetId,
-          speed: voiceSpeed,
-          options: {
-            primaryGateway: settings.primaryGateway,
-            fallbackGateway: settings.fallbackGateway,
-            preferLocal: isLocalPreview,
-            strictSha256: settings.strictSha256,
-          },
-          signal: controller.signal,
-        })
-        .catch((err) => {
-          if (!controller.signal.aborted) {
-            setRuntimeError(err instanceof Error ? err.message : "Could not synthesize speech.");
-          }
-        })
-        .finally(() => {
-          if (speakMessageAbortRef.current === controller) {
-            speakMessageAbortRef.current = null;
-            setSpeakingMessageId(null);
-          }
-        });
-    },
-    [
-      speakingMessageId,
-      voiceModelId,
-      voicePresetId,
-      voiceSpeed,
-      settings.primaryGateway,
-      settings.fallbackGateway,
-      settings.strictSha256,
-      isLocalPreview,
-    ],
-  );
 
   function handleViewportScroll() {
     const el = viewportRef.current;
@@ -1106,13 +1086,12 @@ export function App() {
     }
   }
 
-  async function runInlineImageTurn(promptText: string, overrideModelId?: ImageModelId) {
+  async function runInlineImageTurn(promptText: string) {
     const cleanPrompt = promptText.trim();
-    if (!cleanPrompt || generating) return;
+    if (!cleanPrompt || generating || upscalingState) return;
 
-    const chosenModelId = overrideModelId ?? imageModelId;
-    const useTurbo = chosenModelId === "sd-turbo-4step" && isLocalPreview;
-    const modelMeta = useTurbo ? SD_TURBO_IMAGE_MODEL : SDXS_IMAGE_MODEL;
+    const requestedVaeQuality: ImageVaeQuality = fullVaeAvailable ? imageVaeQuality : "fast";
+    const modelMeta = SDXS_IMAGE_MODEL;
 
     setRuntimeError(null);
     stickToBottomRef.current = true;
@@ -1135,7 +1114,7 @@ export function App() {
       modelName: modelMeta.shortName,
       mediaProgress: {
         kind: "image",
-        label: `Preparing ${modelMeta.shortName}...`,
+        label: `Preparing ${modelMeta.shortName}${requestedVaeQuality === "hd" ? " HD" : ""}...`,
         percent: 8,
       },
     };
@@ -1154,14 +1133,12 @@ export function App() {
 
     let elapsedTimer: number | null = null;
     try {
-      await unloadMediaEngines(useTurbo ? "image-quality" : "image-fast");
+      await unloadMediaEngines("image-fast");
       if (controller.signal.aborted) return;
 
-      const engine = useTurbo
-        ? (sdTurboEngineRef.current ??
-            (sdTurboEngineRef.current = new (await import("./sd-turbo-engine.ts")).SdTurboImageEngine()))
-        : (sdxsEngineRef.current ??
-            (sdxsEngineRef.current = new (await import("./sdxs-engine.ts")).SdxsImageEngine()));
+      const engine =
+        sdxsEngineRef.current ??
+        (sdxsEngineRef.current = new (await import("./sdxs-engine.ts")).SdxsImageEngine());
 
       const updateProgress = (label: string, percent: number, detail?: string) => {
         if (controller.signal.aborted) return;
@@ -1175,27 +1152,28 @@ export function App() {
         }));
       };
 
-      if (!engine.isLoaded()) {
-        await engine.load({
-          primaryGateway: settings.primaryGateway,
-          fallbackGateway: settings.fallbackGateway,
-          preferLocal: isLocalPreview,
-          strictSha256: settings.strictSha256,
-          signal: controller.signal,
-          onProgress: (ev) => {
-            const pct = ev.total > 0 ? Math.min(95, Math.round((ev.loaded / ev.total) * 100)) : 20;
-            const detail = ev.total > 0 ? `${formatBytes(ev.loaded)} / ${formatBytes(ev.total)}` : undefined;
-            updateProgress(ev.message, pct, detail);
-          },
-        });
-      }
+      const loaded = await engine.load({
+        primaryGateway: settings.primaryGateway,
+        fallbackGateway: settings.fallbackGateway,
+        preferLocal: isLocalPreview,
+        strictSha256: settings.strictSha256,
+        fullVae: SDXS_FULL_VAE_ASSET,
+        vaeQuality: requestedVaeQuality,
+        signal: controller.signal,
+        onProgress: (ev) => {
+          const pct = ev.total > 0 ? Math.min(95, Math.round((ev.loaded / ev.total) * 100)) : 20;
+          const detail = ev.total > 0 ? `${formatBytes(ev.loaded)} / ${formatBytes(ev.total)}` : undefined;
+          updateProgress(ev.message, pct, detail);
+        },
+      });
       if (controller.signal.aborted) return;
 
       const genStart = performance.now();
-      updateProgress(`Generating 512x512 (${modelMeta.steps}-step)...`, 60);
+      const qualityLabel = loaded.vaeQuality === "hd" ? "HD Full VAE" : "Fast TAESD";
+      updateProgress(`Generating 512x512 (${qualityLabel})...`, 60);
       elapsedTimer = window.setInterval(() => {
         const ms = Math.round(performance.now() - genStart);
-        updateProgress(`Generating 512x512 (${modelMeta.steps}-step)...`, 80, `${ms} ms`);
+        updateProgress(`Generating 512x512 (${qualityLabel})...`, 80, `${ms} ms`);
       }, 100);
 
       const seed = randomMediaSeed();
@@ -1206,6 +1184,8 @@ export function App() {
         fallbackGateway: settings.fallbackGateway,
         preferLocal: isLocalPreview,
         strictSha256: settings.strictSha256,
+        fullVae: SDXS_FULL_VAE_ASSET,
+        vaeQuality: loaded.vaeQuality,
         signal: controller.signal,
       });
 
@@ -1222,9 +1202,12 @@ export function App() {
         id: `img-${Date.now()}-${result.seed}`,
         prompt: result.prompt,
         seed: result.seed,
-        modelId: useTurbo ? "sd-turbo-4step" : "sdxs-512",
+        modelId: "sdxs-512",
         backend: result.backend,
         elapsedMs: result.elapsedMs,
+        vaeQuality: result.vaeQuality,
+        width: result.width,
+        height: result.height,
         blob: result.blob,
         objectUrl,
       };
@@ -1260,6 +1243,91 @@ export function App() {
     } finally {
       if (elapsedTimer !== null) window.clearInterval(elapsedTimer);
       setGenerating(false);
+    }
+  }
+
+  async function handleUpscaleImage(messageId: string, item: GeneratedImagePayload) {
+    if (!upscalerAvailable || generating || upscalingState || item.upscaled) return;
+    setRuntimeError(null);
+
+    abortUpscaleRef.current?.abort();
+    const controller = new AbortController();
+    abortUpscaleRef.current = controller;
+
+    setUpscalingState({
+      messageId,
+      percent: 6,
+      label: "Preparing Real-ESRGAN 4x...",
+    });
+
+    try {
+      const [{ shouldUseLowMemoryStaging }, { upscaleRuntime }] = await Promise.all([
+        import("./sdxs-engine.ts"),
+        import("./upscale-engine.ts"),
+      ]);
+      upscaleUnloadRef.current = () => upscaleRuntime.unload();
+      await unloadMediaEngines(shouldUseLowMemoryStaging() ? "upscale" : "image-fast");
+      if (controller.signal.aborted) return;
+
+      const result = await upscaleRuntime.upscale(item.blob, {
+        primaryGateway: settings.primaryGateway,
+        fallbackGateway: settings.fallbackGateway,
+        preferLocal: isLocalPreview,
+        strictSha256: settings.strictSha256,
+        modelAsset: REALESRGAN_UPSCALER_MODEL.model,
+        scale: 4,
+        signal: controller.signal,
+        onProgress: (ev) => {
+          if (controller.signal.aborted) return;
+          setUpscalingState({
+            messageId,
+            percent: ev.percent,
+            label:
+              ev.phase === "upscaling" && ev.tileIndex && ev.totalTiles
+                ? `Upscaling 4x HD (tile ${ev.tileIndex}/${ev.totalTiles})...`
+                : ev.message,
+          });
+        },
+      });
+      if (controller.signal.aborted) return;
+
+      const objectUrl = URL.createObjectURL(result.blob);
+      createdObjectUrlsRef.current.push(objectUrl);
+
+      commitActiveThread((prev) => ({
+        ...prev,
+        updatedAt: Date.now(),
+        messages: prev.messages.map((msg) => {
+          if (msg.id !== messageId || !msg.generatedImage) return msg;
+          return {
+            ...msg,
+            generatedImage: {
+              ...msg.generatedImage,
+              blob: result.blob,
+              objectUrl,
+              width: result.width,
+              height: result.height,
+              upscaled: {
+                scale: result.scale,
+                elapsedMs: result.elapsedMs,
+                backend: result.backend,
+              },
+              inscription: undefined,
+            },
+          };
+        }),
+      }));
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setRuntimeError(
+          error instanceof Error ? error.message : "Could not upscale image offline.",
+        );
+      }
+    } finally {
+      if (abortUpscaleRef.current === controller) {
+        abortUpscaleRef.current = null;
+      }
+      setUpscalingState(null);
     }
   }
 
@@ -1388,20 +1456,27 @@ export function App() {
     }
   }
 
-  function handleMarkMediaInscribed(messageId: string, record: InscribedMediaRecord) {
-    commitActiveThread((prev) => ({
-      ...prev,
-      messages: prev.messages.map((msg) => {
-        if (msg.id !== messageId) return msg;
-        if (msg.generatedImage) {
-          return { ...msg, generatedImage: { ...msg.generatedImage, inscription: record } };
-        }
-        if (msg.generatedAudio) {
-          return { ...msg, generatedAudio: { ...msg.generatedAudio, inscription: record } };
-        }
-        return msg;
-      }),
-    }));
+  function handleMarkMediaInscribed(
+    messageId: string | null,
+    record: InscribedMediaRecord,
+    onInscribedExtra?: (rec: InscribedMediaRecord) => void,
+  ) {
+    if (messageId) {
+      commitActiveThread((prev) => ({
+        ...prev,
+        messages: prev.messages.map((msg) => {
+          if (msg.id !== messageId) return msg;
+          if (msg.generatedImage) {
+            return { ...msg, generatedImage: { ...msg.generatedImage, inscription: record } };
+          }
+          if (msg.generatedAudio) {
+            return { ...msg, generatedAudio: { ...msg.generatedAudio, inscription: record } };
+          }
+          return msg;
+        }),
+      }));
+    }
+    onInscribedExtra?.(record);
     setInscribeModalState((prev) =>
       prev && prev.messageId === messageId
         ? { ...prev, item: { ...prev.item, inscription: record } }
@@ -1743,6 +1818,74 @@ export function App() {
     onRunVoiceTurn: handleRunVoiceTurn,
   });
 
+  const handleToggleSpeakMessage = useCallback(
+    (msg: ChatMessage) => {
+      if (speakingMessageId === msg.id) {
+        speakMessageAbortRef.current?.abort();
+        speakMessageAbortRef.current = null;
+        neuralVoiceRuntime.stopPlayback();
+        stopPocketPlayback();
+        setSpeakingMessageId(null);
+        return;
+      }
+      speakMessageAbortRef.current?.abort();
+      const controller = new AbortController();
+      speakMessageAbortRef.current = controller;
+      const clean = cleanTextForVoice(msg.content);
+      if (!clean) return;
+      setSpeakingMessageId(msg.id);
+
+      const speakPromise =
+        voice.engineMode === "clone" && voice.selectedClonedVoiceId
+          ? pocketTtsEngine.speakStream(clean, voice.selectedClonedVoiceId, {
+              primaryGateway: settings.primaryGateway,
+              fallbackGateway: settings.fallbackGateway,
+              preferLocal: isLocalPreview,
+              strictSha256: settings.strictSha256,
+              modelSpec: POCKET_TTS_CLONE_MODEL,
+              signal: controller.signal,
+            })
+          : neuralVoiceRuntime.speakStreaming({
+              text: clean,
+              modelId: voiceModelId,
+              voiceId: voicePresetId,
+              speed: voiceSpeed,
+              options: {
+                primaryGateway: settings.primaryGateway,
+                fallbackGateway: settings.fallbackGateway,
+                preferLocal: isLocalPreview,
+                strictSha256: settings.strictSha256,
+              },
+              signal: controller.signal,
+            });
+
+      void speakPromise
+        .catch((err) => {
+          if (!controller.signal.aborted) {
+            setRuntimeError(err instanceof Error ? err.message : "Could not synthesize speech.");
+          }
+        })
+        .finally(() => {
+          if (speakMessageAbortRef.current === controller) {
+            speakMessageAbortRef.current = null;
+            setSpeakingMessageId(null);
+          }
+        });
+    },
+    [
+      speakingMessageId,
+      voice.engineMode,
+      voice.selectedClonedVoiceId,
+      voiceModelId,
+      voicePresetId,
+      voiceSpeed,
+      settings.primaryGateway,
+      settings.fallbackGateway,
+      settings.strictSha256,
+      isLocalPreview,
+    ],
+  );
+
   function handleEndVoice() {
     setCameraActive(false);
     setVoiceActive(false);
@@ -1942,16 +2085,20 @@ export function App() {
                 <VoiceSettingsPopover
                   open={voiceSettingsOpen}
                   engineMode={voice.engineMode}
+                  canCloneVoice={voice.canCloneVoice}
                   ttsModelId={voiceModelId}
                   voicePresetId={voicePresetId}
                   speed={voiceSpeed}
                   voices={voice.availableVoices}
                   selectedVoiceUri={voice.selectedVoiceUri}
+                  clonedVoices={voice.clonedVoices}
+                  selectedClonedVoiceId={voice.selectedClonedVoiceId}
                   phase={voice.phase}
                   lastMetrics={voice.lastMetrics}
                   onChangeEngineMode={voice.setEngineMode}
                   onChangeTtsModelId={setVoiceModelId}
                   onChangeVoicePresetId={setVoicePresetId}
+                  onSelectClonedVoice={voice.selectClonedVoice}
                   onChangeSpeed={setVoiceSpeed}
                   onChangeVoiceUri={voice.setSelectedVoiceUri}
                   onSampleVoice={() => void voice.sampleVoice()}
@@ -2080,8 +2227,15 @@ export function App() {
                       key={msg.id}
                       message={msg}
                       isSpeaking={speakingMessageId === msg.id}
-                      isBusy={generating}
+                      isBusy={generating || Boolean(upscalingState)}
+                      canUpscaleImage={upscalerAvailable}
+                      upscaleProgress={
+                        upscalingState && upscalingState.messageId === msg.id
+                          ? { percent: upscalingState.percent, label: upscalingState.label }
+                          : null
+                      }
                       onToggleSpeak={handleToggleSpeakMessage}
+                      onUpscaleImage={(messageId, item) => void handleUpscaleImage(messageId, item)}
                       onInscribeMedia={(messageId, item) =>
                         setInscribeModalState({ messageId, item })
                       }
@@ -2135,6 +2289,29 @@ export function App() {
               interimText={voice.interimText}
               voiceError={voice.voiceError}
               loadProgress={voice.loadProgress}
+              engineMode={voice.engineMode}
+              ttsModelId={voiceModelId}
+              voicePresetId={voicePresetId}
+              canCloneVoice={voice.canCloneVoice}
+              isLocalPreview={isLocalPreview}
+              primaryGateway={settings.primaryGateway}
+              fallbackGateway={settings.fallbackGateway}
+              strictSha256={settings.strictSha256}
+              clonedVoices={voice.clonedVoices}
+              selectedClonedVoiceId={voice.selectedClonedVoiceId}
+              onChangeEngineMode={voice.setEngineMode}
+              onSelectClonedVoice={voice.selectClonedVoice}
+              onRefreshClonedVoices={voice.refreshClonedVoices}
+              onDeleteClonedVoice={voice.removeClonedVoice}
+              onBeforeCloneAction={voice.pauseHandsFree}
+              onInscribeClonedClip={(clip, onInscribed) =>
+                setInscribeModalState({
+                  messageId: null,
+                  item: clip,
+                  onInscribedExtra: onInscribed,
+                })
+              }
+              onOpenVoiceSettings={() => setVoiceSettingsOpen((prev) => !prev)}
               cameraActive={cameraActive}
               cameraVideoRef={cameraVideoRef}
               onFlipCamera={() =>
@@ -2220,7 +2397,10 @@ export function App() {
                 onError={setRuntimeError}
               />
             ) : (
-            <div className="composer-row">
+            <div
+              className="composer-row"
+              data-has-tool={composerTool !== "chat" && !voiceActive ? "true" : "false"}
+            >
               <div ref={plusMenuRef} className="composer-plus-wrap">
                 <button
                   type="button"
@@ -2339,32 +2519,29 @@ export function App() {
               </div>
 
               <div className="composer-tools-right">
-                {!voiceActive &&
-                composerTool === "image" &&
-                (isLocalPreview ||
-                  SD_TURBO_IMAGE_MODEL.assets.every((asset) => Boolean(asset.sourceSig))) ? (
+                {!voiceActive && composerTool === "image" && fullVaeAvailable ? (
                   <div className="music-duration-pills" role="group" aria-label="Image quality">
                     <button
                       type="button"
                       className="music-dur-btn"
-                      data-active={imageModelId === "sdxs-512" ? "true" : "false"}
-                      data-testid="img-mode-fast"
-                      disabled={generating}
-                      title="SDXS-512 (1 step, 444 MiB)"
-                      onClick={() => setImageModelId("sdxs-512")}
+                      data-active={imageVaeQuality === "hd" ? "true" : "false"}
+                      data-testid="img-mode-hd"
+                      disabled={generating || Boolean(upscalingState)}
+                      title="SDXS-512 HD (Full AutoencoderKL VAE)"
+                      onClick={() => setImageVaeQuality("hd")}
                     >
-                      Fast
+                      HD
                     </button>
                     <button
                       type="button"
                       className="music-dur-btn"
-                      data-active={imageModelId === "sd-turbo-4step" ? "true" : "false"}
-                      data-testid="img-mode-quality"
-                      disabled={generating}
-                      title="SD-Turbo (4 steps + Full VAE)"
-                      onClick={() => setImageModelId("sd-turbo-4step")}
+                      data-active={imageVaeQuality === "fast" ? "true" : "false"}
+                      data-testid="img-mode-fast"
+                      disabled={generating || Boolean(upscalingState)}
+                      title="SDXS-512 Fast (TAESD VAE)"
+                      onClick={() => setImageVaeQuality("fast")}
                     >
-                      Quality
+                      Fast
                     </button>
                   </div>
                 ) : null}
@@ -2561,7 +2738,11 @@ export function App() {
             defaultRpcUrl={settings.solanaRpcUrl}
             onClose={() => setInscribeModalState(null)}
             onInscribed={(_id, record) =>
-              handleMarkMediaInscribed(inscribeModalState.messageId, record)
+              handleMarkMediaInscribed(
+                inscribeModalState.messageId,
+                record,
+                inscribeModalState.onInscribedExtra,
+              )
             }
           />
         </Suspense>

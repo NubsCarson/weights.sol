@@ -89,8 +89,8 @@ export function HowItWorksModal({
             <div className="guide-row-text">
               <strong>Private local inference</strong>
               <span>
-                Your browser downloads the model once and runs every chat and voice turn on your own
-                device.
+                Your browser downloads weights once and runs chat, HD images with 4x upscaling,
+                music, vision, and 5-second voice cloning directly on your own device.
               </span>
             </div>
           </li>
