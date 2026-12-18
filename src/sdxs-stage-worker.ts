@@ -5,6 +5,7 @@
 //    files via externalData, returning only the small output tensor via transferable before
 //    the main thread terminates the worker to reclaim 100% of WebAssembly.Memory.
 
+import { pickCandidateError } from "./candidate-error.ts";
 import { IncrementalSha256, OnnxStreamSplitter } from "./onnx-stream-split.ts";
 import type { ImageBackend } from "./types.ts";
 
@@ -599,7 +600,7 @@ async function handleStageAsset(req: StageAssetRequest): Promise<void> {
       } else {
         await dir.removeEntry(req.targetFilename).catch(() => {});
       }
-      lastError = error;
+      lastError = pickCandidateError(lastError, error);
     }
   }
 

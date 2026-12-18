@@ -2,6 +2,7 @@
 // running directly via onnxruntime-web/webgpu with exact Diffusers EulerDiscreteScheduler (trailing).
 
 import { ClipTokenizer } from "./clip-tokenizer.ts";
+import { pickCandidateError } from "./candidate-error.ts";
 import { SD_TURBO_IMAGE_MODEL, resolveDefaultThreads } from "./config.ts";
 import { computeSha256Hex } from "./gguf-verify.ts";
 import { resolveOrtWasmUrls } from "./ort-wasm-urls.ts";
@@ -317,7 +318,7 @@ export class SdTurboImageEngine {
         return { bytes: out, fromCache: false };
       } catch (err) {
         if (options.signal?.aborted) throw err;
-        lastErr = err;
+        lastErr = pickCandidateError(lastErr, err);
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error(`Failed to fetch ${asset.filename}`);

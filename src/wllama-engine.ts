@@ -10,7 +10,11 @@ import {
   resolveDefaultThreads,
 } from "./config.ts";
 import { isLoopbackHost, isValidSignature, normalizeBaseUrl } from "./forever-magnet.ts";
-import { downloadAndVerifyGgufBlob, verifyGgufHeader } from "./gguf-verify.ts";
+import {
+  ModelInvalidHeaderError,
+  downloadAndVerifyGgufBlob,
+  verifyGgufHeader,
+} from "./gguf-verify.ts";
 import {
   estimateTokenCount,
   finalizeAssistantOutput,
@@ -22,6 +26,81 @@ export interface LoadProgressEvent {
   readonly loaded: number;
   readonly total: number;
   readonly message: string;
+}
+
+export class LocalModelRuntimeError extends Error {
+  public readonly code = "LOCAL_RUNTIME_ERROR" as const;
+  public readonly headerVerified = true;
+  public readonly causeError?: unknown;
+
+  public constructor(message: string, causeError?: unknown) {
+    super(message);
+    this.name = "LocalModelRuntimeError";
+    this.causeError = causeError;
+  }
+}
+
+export function isLocalModelRuntimeError(error: unknown): error is LocalModelRuntimeError {
+  return (
+    error instanceof LocalModelRuntimeError ||
+    (Boolean(error) &&
+      typeof error === "object" &&
+      (error as { readonly code?: unknown }).code === "LOCAL_RUNTIME_ERROR")
+  );
+}
+
+function getErrorNameAndMessage(error: unknown): { name: string; message: string } {
+  const name =
+    error && typeof error === "object" && "name" in error
+      ? String((error as { readonly name?: unknown }).name ?? "")
+      : "";
+  const message =
+    error instanceof Error
+      ? error.message
+      : error && typeof error === "object" && "message" in error
+        ? String((error as { readonly message?: unknown }).message ?? "")
+        : String(error ?? "");
+  return { name, message };
+}
+
+export function isQuotaStorageError(error: unknown): boolean {
+  const { name, message } = getErrorNameAndMessage(error);
+  return name === "QuotaExceededError" || /no space|quota|storage is full/i.test(message);
+}
+
+export function isOpfsStorageError(error: unknown): boolean {
+  if (isQuotaStorageError(error)) return true;
+  const { name, message } = getErrorNameAndMessage(error);
+  if (name === "UnknownError" || name === "SecurityError" || name === "NotAllowedError") {
+    return true;
+  }
+  return /unknown transient reason|no supported storage backend|opfs|getdirectory|createsyncaccesshandle|storage|file system|not allowed|securityerror|unknownerror/i.test(
+    message,
+  );
+}
+
+export async function probeOpfsAvailable(): Promise<boolean> {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.storage ||
+    typeof navigator.storage.getDirectory !== "function"
+  ) {
+    return false;
+  }
+  try {
+    const root = await navigator.storage.getDirectory();
+    return Boolean(root && typeof root.getDirectoryHandle === "function");
+  } catch {
+    return false;
+  }
+}
+
+export interface BrowserWeightEngineDeps {
+  readonly createInstance?: (wasmUrls: {
+    readonly defaultWasm: string;
+    readonly compatWasm: string;
+  }) => Wllama;
+  readonly checkOpfsAvailable?: () => Promise<boolean>;
 }
 
 function resolveRelativeAsset(relativePath: string, baseURI?: string): string {
@@ -65,6 +144,13 @@ export function resolveWllamaWasmUrls(
 export class BrowserWeightEngine {
   private wllama: Wllama | null = null;
   private activeWasmGateway: string | null = null;
+  private readonly createWllamaInstance?: BrowserWeightEngineDeps["createInstance"];
+  private readonly checkOpfsAvailableFn: () => Promise<boolean>;
+
+  public constructor(deps: BrowserWeightEngineDeps = {}) {
+    this.createWllamaInstance = deps.createInstance;
+    this.checkOpfsAvailableFn = deps.checkOpfsAvailable ?? probeOpfsAvailable;
+  }
 
   private ensureInstance(wasmGateway?: string): Wllama {
     const gatewayKey = normalizeBaseUrl(wasmGateway || DEFAULT_GATEWAY);
@@ -72,18 +158,23 @@ export class BrowserWeightEngine {
       return this.wllama;
     }
     const { defaultWasm, compatWasm } = resolveWllamaWasmUrls({ gateway: gatewayKey });
-    const instance = new Wllama(
-      {
-        default: defaultWasm,
-      },
-      {
-        suppressNativeLog: true,
-        allowOffline: true,
-      },
-    );
-    instance.setCompat({
-      wasm: compatWasm,
-    });
+    const instance = this.createWllamaInstance
+      ? this.createWllamaInstance({ defaultWasm, compatWasm })
+      : (() => {
+          const created = new Wllama(
+            {
+              default: defaultWasm,
+            },
+            {
+              suppressNativeLog: true,
+              allowOffline: true,
+            },
+          );
+          created.setCompat({
+            wasm: compatWasm,
+          });
+          return created;
+        })();
     this.wllama = instance;
     this.activeWasmGateway = gatewayKey;
     return instance;
@@ -126,123 +217,197 @@ export class BrowserWeightEngine {
       throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
     }
     if (!header.valid) {
-      throw new Error(
-        `Invalid model header: expected "GGUF" magic bytes, got "${header.magic || "empty"}".`,
-      );
+      throw new ModelInvalidHeaderError(header.magic);
     }
 
-    await this.unload();
-    if (options.signal?.aborted) {
-      throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
-    }
-    const instance = this.ensureInstance(options.wasmGateway);
-    const baseLoadParams = {
-      n_threads: resolveDefaultThreads(),
-      n_ctx: nCtx,
-      n_parallel: 1,
-      reasoning_format: "deepseek" as const,
-      reasoning_budget_tokens: DEFAULT_REASONING_BUDGET_TOKENS,
-    };
+    try {
+      await this.unload();
+      if (options.signal?.aborted) {
+        throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
+      const instance = this.ensureInstance(options.wasmGateway);
+      const baseLoadParams = {
+        n_threads: resolveDefaultThreads(),
+        n_ctx: nCtx,
+        n_parallel: 1,
+        reasoning_format: "deepseek" as const,
+        reasoning_budget_tokens: DEFAULT_REASONING_BUDGET_TOKENS,
+      };
 
-    if (options.strictSha256 && options.expectedSha256) {
-      options.onProgress?.({
-        phase: "verifying",
-        loaded: 0,
-        total: header.totalBytes ?? 0,
-        message: "Streaming weights for strict SHA-256 verification...",
-      });
+      const loadViaMemoryBlob = async () => {
+        options.onProgress?.({
+          phase: "downloading",
+          loaded: 0,
+          total: header.totalBytes ?? 0,
+          message: "Downloading GGUF weights...",
+        });
+        const verified = await downloadAndVerifyGgufBlob(
+          resolvedUrl,
+          options.strictSha256 ? (options.expectedSha256 ?? "") : "",
+          (loaded, total) => {
+            options.onProgress?.({
+              phase: "downloading",
+              loaded,
+              total: total || header.totalBytes || 0,
+              message: "Downloading GGUF weights...",
+            });
+          },
+          options.signal,
+        );
+        if (options.signal?.aborted) {
+          throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+        }
+        options.onProgress?.({
+          phase: "initializing",
+          loaded: verified.bytes,
+          total: verified.bytes,
+          message: "Initializing WebAssembly runtime...",
+        });
+        await instance.loadModel([verified.blob], baseLoadParams);
+        return verified;
+      };
 
-      const verified = await downloadAndVerifyGgufBlob(
-        resolvedUrl,
-        options.expectedSha256,
-        (loaded, total) => {
-          options.onProgress?.({
-            phase: "verifying",
-            loaded,
-            total,
-            message: "Verifying SHA-256 checksum before loading into WASM...",
-          });
-        },
-        options.signal,
-      );
+      if (options.strictSha256 && options.expectedSha256) {
+        options.onProgress?.({
+          phase: "verifying",
+          loaded: 0,
+          total: header.totalBytes ?? 0,
+          message: "Streaming weights for strict SHA-256 verification...",
+        });
+
+        const verified = await downloadAndVerifyGgufBlob(
+          resolvedUrl,
+          options.expectedSha256,
+          (loaded, total) => {
+            options.onProgress?.({
+              phase: "verifying",
+              loaded,
+              total: total || header.totalBytes || 0,
+              message: "Verifying SHA-256 checksum before loading into WASM...",
+            });
+          },
+          options.signal,
+        );
+        if (options.signal?.aborted) {
+          throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+        }
+
+        options.onProgress?.({
+          phase: "initializing",
+          loaded: verified.bytes,
+          total: verified.bytes,
+          message: "SHA-256 verified. Initializing WebAssembly runtime...",
+        });
+
+        await instance.loadModel([verified.blob], baseLoadParams);
+
+        options.onProgress?.({
+          phase: "ready",
+          loaded: verified.bytes,
+          total: verified.bytes,
+          message: "Model verified and ready.",
+        });
+        return { verifiedSha256: verified.sha256, rangeSupported: header.rangeSupported };
+      }
+
+      const opfsAvailable = await this.checkOpfsAvailableFn();
       if (options.signal?.aborted) {
         throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
       }
 
-      options.onProgress?.({
-        phase: "initializing",
-        loaded: verified.bytes,
-        total: verified.bytes,
-        message: "SHA-256 verified. Initializing WebAssembly runtime...",
-      });
-
-      await instance.loadModel([verified.blob], baseLoadParams);
-
-      options.onProgress?.({
-        phase: "ready",
-        loaded: verified.bytes,
-        total: verified.bytes,
-        message: "Model verified and ready.",
-      });
-      return { verifiedSha256: verified.sha256, rangeSupported: header.rangeSupported };
-    }
-
-    options.onProgress?.({
-      phase: "downloading",
-      loaded: 0,
-      total: header.totalBytes ?? 0,
-      message: header.rangeSupported
-        ? "Streaming GGUF weights..."
-        : "Downloading GGUF weights...",
-    });
-
-    const loadParams = {
-      ...baseLoadParams,
-      signal: options.signal,
-      progressCallback: ({ loaded, total }: { loaded: number; total: number }) => {
+      if (!opfsAvailable) {
+        const loadedBlob = await loadViaMemoryBlob();
         options.onProgress?.({
-          phase: loaded >= total && total > 0 ? "initializing" : "downloading",
-          loaded,
-          total,
-          message:
-            loaded >= total && total > 0
-              ? "Weights cached. Initializing WebAssembly runtime..."
-              : "Streaming GGUF weights...",
+          phase: "ready",
+          loaded: loadedBlob.bytes || header.totalBytes || 1,
+          total: loadedBlob.bytes || header.totalBytes || 1,
+          message: "Model ready.",
         });
-      },
-    };
+        return {
+          verifiedSha256: loadedBlob.sha256 || null,
+          rangeSupported: header.rangeSupported,
+        };
+      }
 
-    const loadUrl = /\.gguf(?:\?.*)?$/i.test(resolvedUrl)
-      ? resolvedUrl
-      : `${resolvedUrl}${resolvedUrl.includes("?") ? "&" : "?"}filename=${encodeURIComponent(options.modelKey)}.gguf`;
-
-    try {
-      await instance.loadModelFromUrl(loadUrl, {
-        ...loadParams,
-        useCache: true,
+      options.onProgress?.({
+        phase: "downloading",
+        loaded: 0,
+        total: header.totalBytes ?? 0,
+        message: header.rangeSupported
+          ? "Streaming GGUF weights..."
+          : "Downloading GGUF weights...",
       });
-    } catch (error) {
-      if (options.signal?.aborted) throw error;
-      const msg = error instanceof Error ? error.message : String(error);
-      if (/no space|quota|storage/i.test(msg)) {
-        await instance.cacheManager.clear().catch(() => {});
+
+      const loadParams = {
+        ...baseLoadParams,
+        signal: options.signal,
+        progressCallback: ({ loaded, total }: { loaded: number; total: number }) => {
+          options.onProgress?.({
+            phase: loaded >= total && total > 0 ? "initializing" : "downloading",
+            loaded,
+            total,
+            message:
+              loaded >= total && total > 0
+                ? "Weights cached. Initializing WebAssembly runtime..."
+                : "Streaming GGUF weights...",
+          });
+        },
+      };
+
+      const loadUrl = /\.gguf(?:\?.*)?$/i.test(resolvedUrl)
+        ? resolvedUrl
+        : `${resolvedUrl}${resolvedUrl.includes("?") ? "&" : "?"}filename=${encodeURIComponent(options.modelKey)}.gguf`;
+
+      let fallbackBytes = 0;
+      let fallbackSha256: string | null = null;
+
+      try {
         await instance.loadModelFromUrl(loadUrl, {
           ...loadParams,
           useCache: true,
         });
-      } else {
-        throw error;
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        if (isQuotaStorageError(error)) {
+          await instance.cacheManager.clear().catch(() => {});
+          try {
+            await instance.loadModelFromUrl(loadUrl, {
+              ...loadParams,
+              useCache: true,
+            });
+          } catch (retryError) {
+            if (options.signal?.aborted) throw retryError;
+            if (isOpfsStorageError(retryError)) {
+              const loadedBlob = await loadViaMemoryBlob();
+              fallbackBytes = loadedBlob.bytes;
+              fallbackSha256 = loadedBlob.sha256 || null;
+            } else {
+              throw retryError;
+            }
+          }
+        } else if (isOpfsStorageError(error)) {
+          const loadedBlob = await loadViaMemoryBlob();
+          fallbackBytes = loadedBlob.bytes;
+          fallbackSha256 = loadedBlob.sha256 || null;
+        } else {
+          throw error;
+        }
       }
+
+      options.onProgress?.({
+        phase: "ready",
+        loaded: fallbackBytes || header.totalBytes || 1,
+        total: fallbackBytes || header.totalBytes || 1,
+        message: "Model ready.",
+      });
+
+      return { verifiedSha256: fallbackSha256, rangeSupported: header.rangeSupported };
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      if (isLocalModelRuntimeError(error)) throw error;
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new LocalModelRuntimeError(msg || "Could not load model into browser memory.", error);
     }
-
-    options.onProgress?.({
-      phase: "ready",
-      loaded: header.totalBytes ?? 1,
-      total: header.totalBytes ?? 1,
-      message: "Model ready.",
-    });
-
-    return { verifiedSha256: null, rangeSupported: header.rangeSupported };
   }
 
   public async generateReply(options: {

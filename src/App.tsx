@@ -81,14 +81,19 @@ import {
 import {
   createDirectSigModel,
   formatBytes,
+  getHttpStatusFromError,
   getModelShortName,
   isLoopbackHost,
   isValidSignature,
   mergeCatalogWithBoard,
   parseDeepLinkModel,
+  pickCandidateError,
+  resolveDirectManifestModel,
   resolveModelUrl,
+  supportsBinaryMediaGateway,
   syncForeverMagnetBoard,
 } from "./forever-magnet.ts";
+import { ModelInvalidHeaderError } from "./gguf-verify.ts";
 import type {
   ChatMessage,
   ChatThread,
@@ -109,7 +114,11 @@ import {
 } from "./pocket-tts-engine.ts";
 import { musicRuntime } from "./music-engine.ts";
 import { captureVideoFrameToDataUrl, visionRuntime } from "./vision-engine.ts";
-import { BrowserWeightEngine, type LoadProgressEvent } from "./wllama-engine.ts";
+import {
+  BrowserWeightEngine,
+  isLocalModelRuntimeError,
+  type LoadProgressEvent,
+} from "./wllama-engine.ts";
 
 const InscribeModal = lazy(() => import("./components/InscribeModal.tsx"));
 
@@ -567,23 +576,49 @@ export function App() {
     }));
   }
 
-  async function performLoadModel(model: ModelEntry): Promise<boolean> {
-    const candidates: Array<{ url: string; gateway: string }> = [];
-    const pushCandidate = (url: string | null, gateway: string) => {
-      if (url && !candidates.some((c) => c.url === url)) {
-        candidates.push({ url, gateway });
+  async function performLoadModel(model: ModelEntry): Promise<ModelEntry | null> {
+    const buildCandidates = (entry: ModelEntry): Array<{ url: string; gateway: string }> => {
+      const list: Array<{ url: string; gateway: string }> = [];
+      const pushCandidate = (url: string | null, gateway: string) => {
+        if (url && !list.some((c) => c.url === url)) {
+          list.push({ url, gateway });
+        }
+      };
+      if (isLocalPreview) {
+        pushCandidate(resolveModelUrl(entry, settings.primaryGateway, true), settings.primaryGateway);
       }
+      pushCandidate(resolveModelUrl(entry, settings.primaryGateway, false), settings.primaryGateway);
+      if (
+        settings.fallbackGateway !== settings.primaryGateway &&
+        supportsBinaryMediaGateway(settings.fallbackGateway)
+      ) {
+        pushCandidate(
+          resolveModelUrl(entry, settings.fallbackGateway, false),
+          settings.fallbackGateway,
+        );
+      }
+      return list;
     };
-    if (isLocalPreview) {
-      pushCandidate(resolveModelUrl(model, settings.primaryGateway, true), settings.primaryGateway);
+
+    let activeModel = model;
+    if (activeModel.origin === "direct") {
+      const targetSig = (activeModel.manifestSig || activeModel.sourceSig || "").trim();
+      if (targetSig) {
+        const known = allModels.find(
+          (item) =>
+            item.origin !== "direct" &&
+            (item.manifestSig?.trim() === targetSig || item.sourceSig?.trim() === targetSig),
+        );
+        if (known) {
+          activeModel = known;
+          setDirectModel(known);
+        }
+      }
     }
-    pushCandidate(resolveModelUrl(model, settings.primaryGateway, false), settings.primaryGateway);
-    if (settings.fallbackGateway !== settings.primaryGateway) {
-      pushCandidate(resolveModelUrl(model, settings.fallbackGateway, false), settings.fallbackGateway);
-    }
-    if (candidates.length === 0) {
-      setRuntimeError(`No downloadable source is configured for ${getModelShortName(model)}.`);
-      return false;
+
+    if (buildCandidates(activeModel).length === 0) {
+      setRuntimeError(`No downloadable source is configured for ${getModelShortName(activeModel)}.`);
+      return null;
     }
 
     abortGenRef.current?.abort();
@@ -593,13 +628,13 @@ export function App() {
     abortLoadRef.current = controller;
 
     setRuntimeError(null);
-    setSelectedModelId(model.id);
-    setLoadingModelId(model.id);
+    setSelectedModelId(activeModel.id);
+    setLoadingModelId(activeModel.id);
     setLoadProgress({
       phase: "probing",
       loaded: 0,
-      total: model.bytes || 0,
-      message: `Loading ${getModelShortName(model)}...`,
+      total: activeModel.bytes || 0,
+      message: `Loading ${getModelShortName(activeModel)}...`,
     });
 
     if (!engineRef.current) {
@@ -607,51 +642,113 @@ export function App() {
     }
 
     let lastError: unknown = null;
+    let manifestResolved = false;
+
     try {
-      for (const candidate of candidates) {
-        try {
-          await engineRef.current.loadModel({
-            modelKey: model.id,
-            url: candidate.url,
-            wasmGateway: candidate.gateway,
-            expectedSha256: model.sha256,
-            strictSha256: settings.strictSha256,
-            nCtx: settings.contextSize,
-            signal: controller.signal,
-            onProgress: (event) => {
-              if (!controller.signal.aborted) setLoadProgress(event);
-            },
-          });
-          if (controller.signal.aborted) {
-            if (!engineRef.current?.isLoaded()) {
-              setLoadedModelId(null);
+      for (;;) {
+        const candidates = buildCandidates(activeModel);
+        let attemptError: unknown = null;
+        let hitLocalRuntimeError = false;
+
+        for (const candidate of candidates) {
+          try {
+            await engineRef.current.loadModel({
+              modelKey: activeModel.id,
+              url: candidate.url,
+              wasmGateway: candidate.gateway,
+              expectedSha256: activeModel.sha256,
+              strictSha256: settings.strictSha256,
+              nCtx: settings.contextSize,
+              signal: controller.signal,
+              onProgress: (event) => {
+                if (!controller.signal.aborted) setLoadProgress(event);
+              },
+            });
+            if (controller.signal.aborted) {
+              if (!engineRef.current?.isLoaded()) {
+                setLoadedModelId(null);
+              }
+              return null;
             }
-            return false;
-          }
-          setLoadedModelId(model.id);
-          setLoadProgress(null);
-          return true;
-        } catch (error) {
-          if (controller.signal.aborted) {
-            if (!engineRef.current?.isLoaded()) {
-              setLoadedModelId(null);
+            setLoadedModelId(activeModel.id);
+            setLoadProgress(null);
+            return activeModel;
+          } catch (error) {
+            if (controller.signal.aborted) {
+              if (!engineRef.current?.isLoaded()) {
+                setLoadedModelId(null);
+              }
+              return null;
             }
-            return false;
+            if (isLocalModelRuntimeError(error)) {
+              attemptError = error;
+              hitLocalRuntimeError = true;
+              break;
+            }
+            attemptError = pickCandidateError(attemptError, error);
           }
-          lastError = error;
         }
+
+        lastError = attemptError;
+
+        const canTryManifestResolve =
+          !manifestResolved &&
+          !hitLocalRuntimeError &&
+          activeModel.origin === "direct" &&
+          (getHttpStatusFromError(attemptError) === 415 ||
+            attemptError instanceof ModelInvalidHeaderError ||
+            (attemptError instanceof Error && /Invalid model header/i.test(attemptError.message)));
+
+        if (canTryManifestResolve) {
+          manifestResolved = true;
+          if (!controller.signal.aborted) {
+            setLoadProgress({
+              phase: "probing",
+              loaded: 0,
+              total: 0,
+              message: "Resolving Forever Magnet manifest...",
+            });
+          }
+          const resolved = await resolveDirectManifestModel(
+            activeModel,
+            [settings.primaryGateway, settings.fallbackGateway],
+            controller.signal,
+          );
+          if (controller.signal.aborted) {
+            if (!engineRef.current?.isLoaded()) {
+              setLoadedModelId(null);
+            }
+            return null;
+          }
+          if (resolved && buildCandidates(resolved).length > 0) {
+            activeModel = resolved;
+            setDirectModel(resolved);
+            setSelectedModelId(resolved.id);
+            setLoadingModelId(resolved.id);
+            setLoadProgress({
+              phase: "probing",
+              loaded: 0,
+              total: resolved.bytes || 0,
+              message: `Loading ${getModelShortName(resolved)}...`,
+            });
+            continue;
+          }
+        }
+
+        break;
       }
+
       if (!engineRef.current?.isLoaded()) {
         setLoadedModelId(null);
       }
-      if (controller.signal.aborted) return false;
+      if (controller.signal.aborted) return null;
       setRuntimeError(
         lastError instanceof Error
           ? lastError.message
           : "Could not load model into browser memory.",
       );
       setLoadProgress(null);
-      return false;
+      return null;
     } finally {
       if (abortLoadRef.current === controller) {
         abortLoadRef.current = null;
@@ -669,7 +766,15 @@ export function App() {
   }
 
   function handleSelectDirectSig(signature: string) {
-    const entry = createDirectSigModel(signature);
+    const clean = signature.trim();
+    const known = allModels.find(
+      (item) => item.manifestSig?.trim() === clean || item.sourceSig?.trim() === clean,
+    );
+    if (known) {
+      setSelectedModelId(known.id);
+      return;
+    }
+    const entry = createDirectSigModel(clean);
     setDirectModel(entry);
     setSelectedModelId(entry.id);
   }
@@ -975,9 +1080,9 @@ export function App() {
 
     let targetModel = loadedModel;
     if (!targetModel || !engineRef.current?.isLoaded()) {
-      const ok = await performLoadModel(selectedModel);
-      if (!ok || signal.aborted) return null;
-      targetModel = selectedModel;
+      const resolvedModel = await performLoadModel(selectedModel);
+      if (!resolvedModel || signal.aborted) return null;
+      targetModel = resolvedModel;
     }
 
     const now = Date.now();
@@ -1672,9 +1777,9 @@ export function App() {
         setPendingOomModel(selectedModel);
         return;
       }
-      const ok = await performLoadModel(selectedModel);
-      if (!ok) return;
-      targetModel = selectedModel;
+      const resolvedModel = await performLoadModel(selectedModel);
+      if (!resolvedModel) return;
+      targetModel = resolvedModel;
     }
 
     const displayPrompt = text || `Analyze the attached file${activeFiles.length > 1 ? "s" : ""}.`;

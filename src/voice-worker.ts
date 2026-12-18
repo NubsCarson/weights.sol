@@ -2,6 +2,7 @@
 // via onnxruntime-web/wasm using weights.sol's on-chain WASM binaries, OPFS/CacheStorage caching,
 // HTTP Range/streaming progress, and optional strict SHA-256 verification.
 
+import { pickCandidateError } from "./candidate-error.ts";
 import type { VoiceTtsModelId } from "./types.ts";
 
 export interface VoiceAssetRequest {
@@ -291,7 +292,7 @@ async function fetchStreamBytes(
       onChunk(received, Math.max(total, received));
       return out;
     } catch (err) {
-      lastError = err;
+      lastError = pickCandidateError(lastError, err);
     }
   }
   throw lastError instanceof Error ? lastError : new Error("Failed to download voice asset.");

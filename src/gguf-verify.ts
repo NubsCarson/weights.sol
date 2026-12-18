@@ -1,3 +1,25 @@
+export class ModelProbeHttpError extends Error {
+  public readonly status: number;
+  public readonly url: string;
+
+  public constructor(status: number, url: string) {
+    super(`Model header probe failed with HTTP ${status}.`);
+    this.name = "ModelProbeHttpError";
+    this.status = status;
+    this.url = url;
+  }
+}
+
+export class ModelInvalidHeaderError extends Error {
+  public readonly magic: string;
+
+  public constructor(magic: string) {
+    super(`Invalid model header: expected "GGUF" magic bytes, got "${magic || "empty"}".`);
+    this.name = "ModelInvalidHeaderError";
+    this.magic = magic;
+  }
+}
+
 export function isGgufMagic(bytes: Uint8Array): boolean {
   return (
     bytes.byteLength >= 4 &&
@@ -32,7 +54,7 @@ export async function verifyGgufHeader(
   });
 
   if (!response.ok && response.status !== 206) {
-    throw new Error(`Model header probe failed with HTTP ${response.status}.`);
+    throw new ModelProbeHttpError(response.status, url);
   }
 
   const rangeSupported =
@@ -115,6 +137,28 @@ export async function downloadAndVerifyGgufBlob(
     onProgress?.(loaded, total || loaded);
   }
 
+  const headerBytes = new Uint8Array(Math.min(4, loaded));
+  let headerOffset = 0;
+  for (const chunk of chunks) {
+    if (headerOffset >= 4) break;
+    const take = Math.min(4 - headerOffset, chunk.byteLength);
+    headerBytes.set(chunk.subarray(0, take), headerOffset);
+    headerOffset += take;
+  }
+
+  if (!isGgufMagic(headerBytes)) {
+    throw new Error("Downloaded payload does not start with valid GGUF magic bytes.");
+  }
+
+  const normalizedExpected = expectedSha256.trim().toLowerCase();
+  if (!normalizedExpected) {
+    return {
+      blob: new Blob(chunks as unknown as BlobPart[], { type: "application/octet-stream" }),
+      sha256: "",
+      bytes: loaded,
+    };
+  }
+
   const merged = new Uint8Array(loaded);
   let offset = 0;
   for (const chunk of chunks) {
@@ -122,13 +166,8 @@ export async function downloadAndVerifyGgufBlob(
     offset += chunk.byteLength;
   }
 
-  if (!isGgufMagic(merged)) {
-    throw new Error("Downloaded payload does not start with valid GGUF magic bytes.");
-  }
-
   const actualSha256 = await computeSha256Hex(merged.buffer);
-  const normalizedExpected = expectedSha256.trim().toLowerCase();
-  if (normalizedExpected && actualSha256 !== normalizedExpected) {
+  if (actualSha256 !== normalizedExpected) {
     throw new Error(
       `SHA-256 verification failed! Expected ${normalizedExpected.slice(0, 16)}... but got ${actualSha256.slice(0, 16)}...`,
     );

@@ -1,6 +1,7 @@
 // Dedicated Web Worker running Real-ESRGAN 4x (INT8 Cast+Mul ONNX, 16.3 MiB) via onnxruntime-web
 // for 100% offline tiled super-resolution with seamless overlap feather blending.
 
+import { pickCandidateError } from "./candidate-error.ts";
 import type { OrtWasmVariant } from "./ort-wasm-urls.ts";
 import type { ImageBackend } from "./types.ts";
 
@@ -387,7 +388,7 @@ async function ensureOrt(
           await writeCached(cfg.cacheName, bytes);
           break;
         } catch (err) {
-          lastErr = err;
+          lastErr = pickCandidateError(lastErr, err);
         }
       }
       if (!bytes) {
@@ -566,7 +567,7 @@ async function fetchOrReadModel(
       return { bytes: out, fromCache: false };
     } catch (err) {
       if (abortRequested) throw err;
-      lastErr = err;
+      lastErr = pickCandidateError(lastErr, err);
     }
   }
 

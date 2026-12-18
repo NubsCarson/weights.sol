@@ -2,6 +2,7 @@
 // with automatic WebGPU -> WASM fallback, OPFS/CacheStorage caching, and streaming generation.
 
 import { ByteLevelBpeTokenizer, patchifyLfm2Rgba } from "./bpe-tokenizer.ts";
+import { pickCandidateError } from "./candidate-error.ts";
 import type { ImageBackend } from "./types.ts";
 
 export interface VisionAssetRequest {
@@ -314,7 +315,7 @@ async function fetchAsset(
       await writeCached(asset.cacheName, out);
       return { bytes: out, fromCache: false };
     } catch (err) {
-      lastErr = err;
+      lastErr = pickCandidateError(lastErr, err);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error(`Failed to fetch ${asset.label}`);

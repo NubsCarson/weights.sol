@@ -2,6 +2,8 @@
 // on onnxruntime-web/wasm (ort-wasm-simd-threaded.wasm) with OPFS/CacheStorage caching,
 // SHA-256 verification, ephemeral mimi_encoder_int8 lifecycle, and streaming Mimi audio decoding.
 
+import { pickCandidateError } from "./candidate-error.ts";
+
 export interface PocketAssetRequest {
   readonly cacheName: string;
   readonly label: string;
@@ -810,7 +812,7 @@ async function fetchStreamBytes(
       onChunk(received, Math.max(total, received));
       return out;
     } catch (err) {
-      lastError = err;
+      lastError = pickCandidateError(lastError, err);
     }
   }
   throw lastError instanceof Error ? lastError : new Error("Failed to download Pocket-TTS asset.");

@@ -14,7 +14,13 @@ import {
   SDXS_IMAGE_MODEL,
   resolveDefaultThreads,
 } from "./config.ts";
-import { isLoopbackHost, isValidSignature, normalizeBaseUrl } from "./forever-magnet.ts";
+import {
+  isLoopbackHost,
+  isValidSignature,
+  normalizeBaseUrl,
+  pickCandidateError,
+  supportsBinaryMediaGateway,
+} from "./forever-magnet.ts";
 import { computeSha256Hex } from "./gguf-verify.ts";
 import type {
   OrtWasmVariant,
@@ -257,7 +263,7 @@ export function resolveSdxsAssetUrls(
   }
   if (hasSig) {
     pushUnique(`${primary}/media/${encodeURIComponent(sig)}`);
-    if (fallback && fallback !== primary) {
+    if (fallback && fallback !== primary && supportsBinaryMediaGateway(fallback)) {
       pushUnique(`${fallback}/media/${encodeURIComponent(sig)}`);
     }
   }
@@ -1100,12 +1106,14 @@ export class SdxsImageEngine {
       }
       if (!wasmBytes) {
         const candidates = [ortUrls.wasmUrl];
-        const fallbackUrl = resolveOrtWasmUrls({
-          variant: ortUrls.variant,
-          gateway: options.fallbackGateway,
-        }).wasmUrl;
-        if (fallbackUrl !== ortUrls.wasmUrl) {
-          candidates.push(fallbackUrl);
+        if (supportsBinaryMediaGateway(options.fallbackGateway)) {
+          const fallbackUrl = resolveOrtWasmUrls({
+            variant: ortUrls.variant,
+            gateway: options.fallbackGateway,
+          }).wasmUrl;
+          if (fallbackUrl !== ortUrls.wasmUrl) {
+            candidates.push(fallbackUrl);
+          }
         }
         let lastError: unknown = null;
         for (const candidate of candidates) {
@@ -1137,7 +1145,7 @@ export class SdxsImageEngine {
             break;
           } catch (error) {
             if (options.signal?.aborted) throw error;
-            lastError = error;
+            lastError = pickCandidateError(lastError, error);
           }
         }
         if (!wasmBytes) {
@@ -1173,12 +1181,14 @@ export class SdxsImageEngine {
 
     const wasmOpfsFileName = getRemoteOrtCacheFileName(ortUrls);
     const urls = [ortUrls.wasmUrl];
-    const fallbackUrl = resolveOrtWasmUrls({
-      variant: ortUrls.variant,
-      gateway: options.fallbackGateway,
-    }).wasmUrl;
-    if (fallbackUrl !== ortUrls.wasmUrl) {
-      urls.push(fallbackUrl);
+    if (supportsBinaryMediaGateway(options.fallbackGateway)) {
+      const fallbackUrl = resolveOrtWasmUrls({
+        variant: ortUrls.variant,
+        gateway: options.fallbackGateway,
+      }).wasmUrl;
+      if (fallbackUrl !== ortUrls.wasmUrl) {
+        urls.push(fallbackUrl);
+      }
     }
 
     await runEphemeralStageAssetWorker(
@@ -1479,7 +1489,7 @@ export class SdxsImageEngine {
         return { bytes, fromCache: false };
       } catch (error) {
         if (options.signal?.aborted) throw error;
-        lastError = error;
+        lastError = pickCandidateError(lastError, error);
       }
     }
 

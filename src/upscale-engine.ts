@@ -2,7 +2,11 @@
 // offline super-resolution (16.3 MiB INT8 Cast+Mul ONNX, WebGPU + WASM).
 
 import { DEFAULT_GATEWAY, FALLBACK_GATEWAY, resolveDefaultThreads } from "./config.ts";
-import { isValidSignature, normalizeBaseUrl } from "./forever-magnet.ts";
+import {
+  isValidSignature,
+  normalizeBaseUrl,
+  supportsBinaryMediaGateway,
+} from "./forever-magnet.ts";
 import { resolveOrtWasmUrls } from "./ort-wasm-urls.ts";
 import { probeImageBackendCapability, shouldUseLowMemoryStaging } from "./sdxs-engine.ts";
 import type { ImageBackend } from "./types.ts";
@@ -201,7 +205,7 @@ export function resolveUpscalerAssetUrls(
   }
   if (hasSig) {
     pushUnique(`${primary}/media/${encodeURIComponent(sig)}`);
-    if (fallback && fallback !== primary) {
+    if (fallback && fallback !== primary && supportsBinaryMediaGateway(fallback)) {
       pushUnique(`${fallback}/media/${encodeURIComponent(sig)}`);
     }
   }
@@ -641,10 +645,12 @@ export class RealEsrganUpscalerEngine {
       backend: cap.preferred,
       gateway: options.primaryGateway,
     });
-    const fallbackOrtWasmUrl = resolveOrtWasmUrls({
-      variant: ortUrls.variant,
-      gateway: options.fallbackGateway,
-    }).wasmUrl;
+    const fallbackOrtWasmUrl = supportsBinaryMediaGateway(options.fallbackGateway)
+      ? resolveOrtWasmUrls({
+          variant: ortUrls.variant,
+          gateway: options.fallbackGateway,
+        }).wasmUrl
+      : undefined;
 
     const numThreads = cap.crossOriginIsolated ? Math.min(4, resolveDefaultThreads()) : 1;
     const worker = this.ensureWorker();
@@ -713,7 +719,10 @@ export class RealEsrganUpscalerEngine {
           variant: ortUrls.variant,
           mjsUrl: ortUrls.mjsUrl,
           wasmUrl: ortUrls.wasmUrl,
-          fallbackWasmUrl: fallbackOrtWasmUrl !== ortUrls.wasmUrl ? fallbackOrtWasmUrl : undefined,
+          fallbackWasmUrl:
+            fallbackOrtWasmUrl && fallbackOrtWasmUrl !== ortUrls.wasmUrl
+              ? fallbackOrtWasmUrl
+              : undefined,
           isRemoteWasm: ortUrls.isRemoteWasm,
           cacheName: `ort-${ortUrls.variant}-${ortUrls.sig.slice(0, 16)}.wasm`,
           expectedBytes: ortUrls.expectedBytes,

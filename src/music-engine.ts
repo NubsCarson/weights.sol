@@ -6,7 +6,11 @@ import {
   MUSICGEN_SMALL_MODEL,
   resolveDefaultThreads,
 } from "./config.ts";
-import { isValidSignature, normalizeBaseUrl } from "./forever-magnet.ts";
+import {
+  isValidSignature,
+  normalizeBaseUrl,
+  supportsBinaryMediaGateway,
+} from "./forever-magnet.ts";
 import { resolveOrtWasmUrls } from "./ort-wasm-urls.ts";
 import { computeWaveformPeaks, encodeMonoPcmToWavBlob } from "./unigram-tokenizer.ts";
 import type { ImageBackend, VoiceAssetSpec } from "./types.ts";
@@ -62,7 +66,7 @@ function resolveAssetUrls(
   if (options.preferLocal) push(localUrl);
   if (isValidSignature(sig)) {
     push(`${primary}/media/${encodeURIComponent(sig)}`);
-    if (fallback && fallback !== primary) {
+    if (fallback && fallback !== primary && supportsBinaryMediaGateway(fallback)) {
       push(`${fallback}/media/${encodeURIComponent(sig)}`);
     }
   }

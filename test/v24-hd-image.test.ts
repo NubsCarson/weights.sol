@@ -154,8 +154,18 @@ describe("V2.4 HD Images (Full VAE + Real-ESRGAN 4x) & config gating", () => {
     expect(prodFirst[0]).toBe(
       `${DEFAULT_GATEWAY}/media/${REALESRGAN_UPSCALER_MODEL.model.sourceSig}`,
     );
-    expect(prodFirst[1]).toBe(
-      `${FALLBACK_GATEWAY}/media/${REALESRGAN_UPSCALER_MODEL.model.sourceSig}`,
+    expect(prodFirst.some((u) => u.startsWith(`${FALLBACK_GATEWAY}/media/`))).toBe(false);
+
+    const customMirror = resolveUpscalerAssetUrls(REALESRGAN_UPSCALER_MODEL.model, {
+      fallbackGateway: "https://mirror.example.com",
+      preferLocal: false,
+      baseURI: "https://weights.sol.site/",
+    });
+    expect(customMirror[0]).toBe(
+      `${DEFAULT_GATEWAY}/media/${REALESRGAN_UPSCALER_MODEL.model.sourceSig}`,
+    );
+    expect(customMirror[1]).toBe(
+      `https://mirror.example.com/media/${REALESRGAN_UPSCALER_MODEL.model.sourceSig}`,
     );
   });
 

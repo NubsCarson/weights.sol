@@ -9,7 +9,11 @@ import {
   VOICE_TTS_MODELS,
   resolveDefaultThreads,
 } from "./config.ts";
-import { isValidSignature, normalizeBaseUrl } from "./forever-magnet.ts";
+import {
+  isValidSignature,
+  normalizeBaseUrl,
+  supportsBinaryMediaGateway,
+} from "./forever-magnet.ts";
 import { resolveOrtWasmUrls } from "./ort-wasm-urls.ts";
 import type { TtsVoicePreset, VoiceAssetSpec, VoiceTtsModelId, VoiceTtsModelSpec } from "./types.ts";
 import {
@@ -101,7 +105,7 @@ export function resolveVoiceAssetUrls(
   }
   if (hasSig) {
     pushUnique(`${primary}/media/${encodeURIComponent(sig)}`);
-    if (fallback && fallback !== primary) {
+    if (fallback && fallback !== primary && supportsBinaryMediaGateway(fallback)) {
       pushUnique(`${fallback}/media/${encodeURIComponent(sig)}`);
     }
   }

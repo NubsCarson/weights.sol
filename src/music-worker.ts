@@ -1,6 +1,7 @@
 // Dedicated Web Worker running Meta MusicGen-Small (Q4/INT8 ONNX, 452 MiB) via onnxruntime-web
 // for 100% offline 32 kHz neural music generation in the browser.
 
+import { pickCandidateError } from "./candidate-error.ts";
 import { UnigramTokenizer } from "./unigram-tokenizer.ts";
 import type { ImageBackend } from "./types.ts";
 
@@ -302,7 +303,7 @@ async function fetchAsset(
       await writeCached(asset.cacheName, out);
       return { bytes: out, fromCache: false };
     } catch (err) {
-      lastErr = err;
+      lastErr = pickCandidateError(lastErr, err);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error(`Failed to fetch ${asset.label}`);

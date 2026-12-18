@@ -133,7 +133,16 @@ describe("Pocket-TTS 100M INT8 voice cloning", () => {
       baseURI: "https://weights.sol.site/",
     });
     expect(gatewayFirst[0]).toBe(`https://gateway.solanainternet.com/media/${fakeSig}`);
-    expect(gatewayFirst[1]).toBe(`https://gateway.iqlabs.dev/media/${fakeSig}`);
+    expect(gatewayFirst.some((u) => u.includes("gateway.iqlabs.dev/media/"))).toBe(false);
+
+    const customFallback = resolvePocketAssetUrls(signedSpec.flowLmMain, {
+      primaryGateway: "https://gateway.solanainternet.com",
+      fallbackGateway: "https://mirror.example.com",
+      preferLocal: false,
+      baseURI: "https://weights.sol.site/",
+    });
+    expect(customFallback[0]).toBe(`https://gateway.solanainternet.com/media/${fakeSig}`);
+    expect(customFallback[1]).toBe(`https://mirror.example.com/media/${fakeSig}`);
 
     // If local-models/pocket-tts is present on disk, verify exact byte lengths and SHA-256 hashes.
     const realMeta = loadRealMetaOrNull();

@@ -6,12 +6,15 @@ import {
   MOBILE_SAFE_MAX_BYTES,
   VERIFIED_MODELS,
 } from "./config.ts";
+export { getHttpStatusFromError, pickCandidateError } from "./candidate-error.ts";
 import type { ModelEntry } from "./types.ts";
 
 const SOLANA_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,96}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const INFOHASH_HEX_RE = /^[a-f0-9]{40}$/i;
 const SAFE_LOCAL_NAME_RE = /^[A-Za-z0-9._-]+\.gguf$/i;
+const UNSUPPORTED_BINARY_MEDIA_HOSTS = new Set(["gateway.iqlabs.dev"]);
+const MAX_MANIFEST_JSON_BYTES = 2 * 1024 * 1024;
 
 export function isValidSignature(value: unknown): value is string {
   return typeof value === "string" && SOLANA_SIG_RE.test(value.trim());
@@ -27,6 +30,17 @@ export function isValidInfoHash(value: unknown): value is string {
 
 export function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
+}
+
+export function supportsBinaryMediaGateway(gatewayUrl: string): boolean {
+  const normalized = normalizeBaseUrl(gatewayUrl);
+  if (!normalized) return false;
+  try {
+    const parsed = new URL(normalized);
+    return !UNSUPPORTED_BINARY_MEDIA_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return !/(^|\/\/)gateway\.iqlabs\.dev(\/|:|$)/i.test(normalized);
+  }
 }
 
 export function getDeviceCompatibility(bytes: number): "phone-desktop" | "desktop-recommended" {
@@ -272,6 +286,7 @@ async function fetchJsonWithTimeout(
   url: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  maxBytes?: number,
 ): Promise<unknown | null> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -280,6 +295,13 @@ async function fetchJsonWithTimeout(
     signal: combined,
   });
   if (!response.ok) return null;
+  if (maxBytes && maxBytes > 0) {
+    const contentLength = Number(response.headers.get("content-length") || 0);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+  }
   return response.json();
 }
 
@@ -345,16 +367,19 @@ async function fetchBoardSource(
   return null;
 }
 
-async function fetchManifestPayload(
+export async function fetchManifestPayload(
   gateway: string,
   signature: string,
   signal?: AbortSignal,
 ): Promise<unknown | null> {
+  const cleanGateway = normalizeBaseUrl(gateway);
+  if (!cleanGateway) return null;
   try {
     const dataObj = await fetchJsonWithTimeout(
-      `${gateway}/data/${encodeURIComponent(signature)}`,
+      `${cleanGateway}/data/${encodeURIComponent(signature)}`,
       4_000,
       signal,
+      MAX_MANIFEST_JSON_BYTES,
     );
     if (
       dataObj &&
@@ -370,15 +395,43 @@ async function fetchManifestPayload(
 
   try {
     const direct = await fetchJsonWithTimeout(
-      `${gateway}/view/${encodeURIComponent(signature)}`,
+      `${cleanGateway}/view/${encodeURIComponent(signature)}`,
       4_000,
       signal,
+      MAX_MANIFEST_JSON_BYTES,
     );
     return direct;
   } catch {
     if (signal?.aborted) throw signal.reason;
     return null;
   }
+}
+
+export async function resolveDirectManifestModel(
+  model: ModelEntry,
+  gateways: readonly string[],
+  signal?: AbortSignal,
+): Promise<ModelEntry | null> {
+  if (model.origin !== "direct") return null;
+  const sig = (model.manifestSig || model.sourceSig || "").trim();
+  if (!isValidSignature(sig)) return null;
+
+  const uniqueGateways: string[] = [];
+  for (const raw of gateways) {
+    const clean = normalizeBaseUrl(raw);
+    if (clean && !uniqueGateways.includes(clean)) {
+      uniqueGateways.push(clean);
+    }
+  }
+
+  for (const gateway of uniqueGateways) {
+    const payload = await fetchManifestPayload(gateway, sig, signal);
+    const parsed = parseForeverMagnetGgufManifest(sig, payload);
+    if (parsed && parsed.sourceSig && parsed.sourceSig !== sig) {
+      return parsed;
+    }
+  }
+  return null;
 }
 
 export async function syncForeverMagnetBoard(options?: {
@@ -491,6 +544,10 @@ export function parseDeepLinkModel(
   const params = new URLSearchParams(search);
   const sig = params.get("sig")?.trim();
   if (sig && isValidSignature(sig)) {
+    const matched = curated.find(
+      (item) => item.manifestSig?.trim() === sig || item.sourceSig?.trim() === sig,
+    );
+    if (matched) return matched;
     return createDirectSigModel(sig);
   }
 

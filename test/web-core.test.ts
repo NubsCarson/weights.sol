@@ -32,6 +32,7 @@ import {
   resolveDefaultThreads,
 } from "../src/config.ts";
 import {
+  createDirectSigModel,
   extractBoardRows,
   formatBytes,
   getDeviceCompatibility,
@@ -40,9 +41,17 @@ import {
   mergeCatalogWithBoard,
   parseDeepLinkModel,
   parseForeverMagnetGgufManifest,
+  pickCandidateError,
+  resolveDirectManifestModel,
   resolveModelUrl,
+  supportsBinaryMediaGateway,
 } from "../src/forever-magnet.ts";
-import { isGgufMagic, parseContentRangeTotal } from "../src/gguf-verify.ts";
+import {
+  ModelProbeHttpError,
+  downloadAndVerifyGgufBlob,
+  isGgufMagic,
+  parseContentRangeTotal,
+} from "../src/gguf-verify.ts";
 import {
   APP_FEE_LAMPORTS,
   APP_FEE_RECIPIENT,
@@ -106,7 +115,11 @@ import {
   shouldUseLowMemoryStaging,
 } from "../src/sdxs-engine.ts";
 import { cleanTextForVoice } from "../src/voice-engine.ts";
-import { resolveWllamaWasmUrls } from "../src/wllama-engine.ts";
+import {
+  BrowserWeightEngine,
+  isLocalModelRuntimeError,
+  resolveWllamaWasmUrls,
+} from "../src/wllama-engine.ts";
 
 const SAMPLE_SIG =
   "5x8M2nQ7rT9wK3vL4pJ6hG8fD2sA1zX9cV7bN6mK4jH3gF2dS1aP9oH8uY7tR6eW5qZ4xC3vB2nM1kL8jH7g";
@@ -930,7 +943,16 @@ describe("weights.sol core logic", () => {
       baseURI: "https://weights.sol.site/",
     });
     expect(prodOrder[0]).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`);
-    expect(prodOrder[1]).toBe(`https://gateway.iqlabs.dev/media/${SAMPLE_SOURCE_SIG}`);
+    expect(prodOrder.some((u) => u.includes("gateway.iqlabs.dev/media/"))).toBe(false);
+
+    const customMirrorOrder = resolveSdxsAssetUrls(sampleAsset, {
+      primaryGateway: "https://gateway.solanainternet.com/",
+      fallbackGateway: "https://mirror.example.com/",
+      preferLocal: false,
+      baseURI: "https://weights.sol.site/",
+    });
+    expect(customMirrorOrder[0]).toBe(`https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`);
+    expect(customMirrorOrder[1]).toBe(`https://mirror.example.com/media/${SAMPLE_SOURCE_SIG}`);
 
     const a1 = generateGaussianLatents(16, 42, SDXS_SIGMA);
     const a2 = generateGaussianLatents(16, 42, SDXS_SIGMA);
@@ -2408,6 +2430,313 @@ describe("IQ profile inscription and Solana wallet layer", () => {
         expect(content).not.toContain("9KLLchQVJpGkw4jPuUmnvqESdR7mtNCYr3qS4iQLabs");
         expect(content).not.toContain("BorshAccountsCoder");
       }
+    }
+  });
+
+  it("filters gateway.iqlabs.dev out of binary /media fallbacks and preserves primary errors over 415/404 fallbacks", () => {
+    expect(supportsBinaryMediaGateway("https://gateway.iqlabs.dev")).toBe(false);
+    expect(supportsBinaryMediaGateway("https://gateway.iqlabs.dev/")).toBe(false);
+    expect(supportsBinaryMediaGateway("https://GATEWAY.IQLABS.DEV")).toBe(false);
+    expect(supportsBinaryMediaGateway("")).toBe(false);
+    expect(supportsBinaryMediaGateway("https://gateway.solanainternet.com")).toBe(true);
+    expect(supportsBinaryMediaGateway("https://gateway.solanainternet.com/")).toBe(true);
+    expect(supportsBinaryMediaGateway("https://custom-mirror.example.com")).toBe(true);
+
+    const primaryOutage = new Error("Model header probe failed with HTTP 503.");
+    const fallback415 = new ModelProbeHttpError(415, "https://gateway.iqlabs.dev/media/test");
+    const fallback404 = new Error("HTTP 404 fetching local asset");
+    expect(pickCandidateError(primaryOutage, fallback415)).toBe(primaryOutage);
+    expect(pickCandidateError(primaryOutage, fallback404)).toBe(primaryOutage);
+
+    // Local preview 404 should be replaced by a real gateway error.
+    expect(pickCandidateError(fallback404, primaryOutage)).toBe(primaryOutage);
+    // Primary 404 should still be preserved over a fallback 415.
+    expect(pickCandidateError(fallback404, fallback415)).toBe(fallback404);
+  });
+
+  it("falls back from OPFS UnknownError and unavailable OPFS to in-memory Blob loading in BrowserWeightEngine", async () => {
+    const ggufBytes = new Uint8Array([0x47, 0x47, 0x55, 0x46, 0x03, 0x00, 0x00, 0x00, 0x2a, 0x2b]);
+    const digestSpy = vi.spyOn(crypto.subtle, "digest");
+
+    vi.stubGlobal("document", { baseURI: "https://weights.sol.site/" });
+    vi.stubGlobal("window", { location: { hostname: "weights.sol.site" }, innerWidth: 1280 });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        if (headers.get("Range") === "bytes=0-3") {
+          return new Response(ggufBytes.slice(0, 4), {
+            status: 206,
+            headers: {
+              "content-range": `bytes 0-3/${ggufBytes.byteLength}`,
+            },
+          });
+        }
+        return new Response(ggufBytes, {
+          status: 200,
+          headers: {
+            "content-length": String(ggufBytes.byteLength),
+          },
+        });
+      }),
+    );
+
+    try {
+      // Case 1: OPFS throws WebKit private browsing UnknownError inside loadModelFromUrl.
+      let loadedBlobs: Blob[] = [];
+      let loadFromUrlCalls = 0;
+      const fakeWllama1 = {
+        isModelLoaded: () => loadedBlobs.length > 0,
+        exit: async () => {
+          loadedBlobs = [];
+        },
+        cacheManager: {
+          clear: vi.fn(async () => {}),
+        },
+        loadModelFromUrl: vi.fn(async () => {
+          loadFromUrlCalls += 1;
+          throw new DOMException(
+            "The operation failed for an unknown transient reason (e.g. out of memory).",
+            "UnknownError",
+          );
+        }),
+        loadModel: vi.fn(async (blobs: Blob[]) => {
+          loadedBlobs = blobs;
+        }),
+      };
+
+      const engine1 = new BrowserWeightEngine({
+        createInstance: () => fakeWllama1 as unknown as import("@wllama/wllama").Wllama,
+        checkOpfsAvailable: async () => true,
+      });
+
+      const phases1: string[] = [];
+      const res1 = await engine1.loadModel({
+        modelKey: "lfm2-350m",
+        url: `https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`,
+        expectedSha256: "a".repeat(64),
+        strictSha256: false,
+        onProgress: (ev) => phases1.push(ev.phase),
+      });
+
+      expect(loadFromUrlCalls).toBe(1);
+      expect(fakeWllama1.loadModel).toHaveBeenCalledTimes(1);
+      expect(loadedBlobs).toHaveLength(1);
+      expect(loadedBlobs[0].size).toBe(ggufBytes.byteLength);
+      expect(res1.verifiedSha256).toBeNull();
+      expect(res1.rangeSupported).toBe(true);
+      expect(phases1).toContain("downloading");
+      expect(phases1).toContain("ready");
+      expect(digestSpy).not.toHaveBeenCalled();
+
+      // Case 2: Pre-check reports OPFS unavailable (e.g. navigator.storage.getDirectory rejects).
+      let loadedBlobs2: Blob[] = [];
+      const fakeWllama2 = {
+        isModelLoaded: () => loadedBlobs2.length > 0,
+        exit: async () => {
+          loadedBlobs2 = [];
+        },
+        cacheManager: {
+          clear: vi.fn(async () => {}),
+        },
+        loadModelFromUrl: vi.fn(async () => {
+          throw new Error("should not be called when OPFS is unavailable");
+        }),
+        loadModel: vi.fn(async (blobs: Blob[]) => {
+          loadedBlobs2 = blobs;
+        }),
+      };
+
+      const engine2 = new BrowserWeightEngine({
+        createInstance: () => fakeWllama2 as unknown as import("@wllama/wllama").Wllama,
+        checkOpfsAvailable: async () => false,
+      });
+
+      await engine2.loadModel({
+        modelKey: "lfm2-350m",
+        url: `https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`,
+        strictSha256: false,
+      });
+
+      expect(fakeWllama2.loadModelFromUrl).not.toHaveBeenCalled();
+      expect(fakeWllama2.loadModel).toHaveBeenCalledTimes(1);
+      expect(loadedBlobs2[0].size).toBe(ggufBytes.byteLength);
+
+      // Case 3: Quota error clears cache once, retries, then falls back to Blob when OPFS still fails.
+      let loadedBlobs3: Blob[] = [];
+      const fakeWllama3 = {
+        isModelLoaded: () => loadedBlobs3.length > 0,
+        exit: async () => {
+          loadedBlobs3 = [];
+        },
+        cacheManager: {
+          clear: vi.fn(async () => {}),
+        },
+        loadModelFromUrl: vi.fn(async () => {
+          throw new DOMException("Cannot write past 2000MB, the storage is full", "QuotaExceededError");
+        }),
+        loadModel: vi.fn(async (blobs: Blob[]) => {
+          loadedBlobs3 = blobs;
+        }),
+      };
+
+      const engine3 = new BrowserWeightEngine({
+        createInstance: () => fakeWllama3 as unknown as import("@wllama/wllama").Wllama,
+        checkOpfsAvailable: async () => true,
+      });
+
+      await engine3.loadModel({
+        modelKey: "lfm2-350m",
+        url: `https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`,
+        strictSha256: false,
+      });
+
+      expect(fakeWllama3.cacheManager.clear).toHaveBeenCalledTimes(1);
+      expect(fakeWllama3.loadModelFromUrl).toHaveBeenCalledTimes(2);
+      expect(fakeWllama3.loadModel).toHaveBeenCalledTimes(1);
+
+      // Case 4: Non-OPFS WASM failure after header verification is tagged as LocalModelRuntimeError.
+      const fakeWllama4 = {
+        isModelLoaded: () => false,
+        exit: async () => {},
+        cacheManager: { clear: vi.fn(async () => {}) },
+        loadModelFromUrl: vi.fn(async () => {
+          throw new Error("WASM runtime abort during model init");
+        }),
+        loadModel: vi.fn(async () => {}),
+      };
+
+      const engine4 = new BrowserWeightEngine({
+        createInstance: () => fakeWllama4 as unknown as import("@wllama/wllama").Wllama,
+        checkOpfsAvailable: async () => true,
+      });
+
+      let caught: unknown = null;
+      try {
+        await engine4.loadModel({
+          modelKey: "lfm2-350m",
+          url: `https://gateway.solanainternet.com/media/${SAMPLE_SOURCE_SIG}`,
+          strictSha256: false,
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(isLocalModelRuntimeError(caught)).toBe(true);
+      expect((caught as Error).message).toContain("WASM runtime abort");
+    } finally {
+      digestSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("skips SHA-256 hashing in downloadAndVerifyGgufBlob when expectedSha256 is empty while still checking GGUF magic", async () => {
+    const digestSpy = vi.spyOn(crypto.subtle, "digest");
+
+    // Split GGUF magic across two tiny chunks to prove chunk-boundary magic verification.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.includes("invalid")) {
+          return new Response(new Uint8Array([0x7b, 0x22, 0x65, 0x72, 0x72]), {
+            status: 200,
+            headers: { "content-length": "5" },
+          });
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x47, 0x47]));
+            controller.enqueue(new Uint8Array([0x55, 0x46, 0x03, 0x00, 0x01, 0x02]));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-length": "8" },
+        });
+      }),
+    );
+
+    try {
+      const progressCalls: Array<[number, number]> = [];
+      const fastResult = await downloadAndVerifyGgufBlob(
+        "https://gateway.solanainternet.com/media/valid",
+        "",
+        (loaded, total) => progressCalls.push([loaded, total]),
+      );
+
+      expect(fastResult.bytes).toBe(8);
+      expect(fastResult.sha256).toBe("");
+      expect(fastResult.blob.size).toBe(8);
+      expect(progressCalls).toEqual([
+        [2, 8],
+        [8, 8],
+      ]);
+      expect(digestSpy).not.toHaveBeenCalled();
+
+      await expect(
+        downloadAndVerifyGgufBlob("https://gateway.solanainternet.com/media/invalid", ""),
+      ).rejects.toThrow(/GGUF magic bytes/i);
+
+      // Non-empty expectedSha256 still computes and enforces SHA-256.
+      await expect(
+        downloadAndVerifyGgufBlob(
+          "https://gateway.solanainternet.com/media/valid",
+          "0".repeat(64),
+        ),
+      ).rejects.toThrow(/SHA-256 verification failed/i);
+      expect(digestSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      digestSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("resolves direct ?sig=<manifestSig> deep links and Forever Magnet manifests to manifest.sourceSig", async () => {
+    // Curated LFM2 manifestSig resolves immediately in parseDeepLinkModel with zero HTTP 415s.
+    const lfm2 = VERIFIED_MODELS[0];
+    const curatedFromManifest = parseDeepLinkModel(`?sig=${lfm2.manifestSig}`, VERIFIED_MODELS);
+    expect(curatedFromManifest?.id).toBe(lfm2.id);
+    expect(curatedFromManifest?.sourceSig).toBe(lfm2.sourceSig);
+    expect(curatedFromManifest?.manifestSig).toBe(lfm2.manifestSig);
+
+    // Unknown community manifestSig resolves transparently via /data/<sig> to manifest.sourceSig.
+    const communityManifest = {
+      version: 7,
+      name: "TinyTest-120M-Q4_K_M.gguf",
+      bytes: 73_400_320,
+      sha256: "b".repeat(64),
+      sourceSig: SAMPLE_SOURCE_SIG,
+    };
+    const encodedData = Buffer.from(JSON.stringify(communityManifest), "utf8").toString("base64");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === `https://gateway.solanainternet.com/data/${SAMPLE_SIG}`) {
+          return new Response(JSON.stringify({ id: SAMPLE_SIG, data: encodedData }), {
+            status: 200,
+            headers: { "content-type": "application/json", "content-length": "512" },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      }),
+    );
+
+    try {
+      const directEntry = createDirectSigModel(SAMPLE_SIG);
+      const resolved = await resolveDirectManifestModel(directEntry, [
+        "https://gateway.solanainternet.com",
+        "https://gateway.iqlabs.dev",
+      ]);
+
+      expect(resolved).not.toBeNull();
+      expect(resolved?.sourceSig).toBe(SAMPLE_SOURCE_SIG);
+      expect(resolved?.manifestSig).toBe(SAMPLE_SIG);
+      expect(resolved?.name).toBe("TinyTest-120M-Q4_K_M.gguf");
+      expect(resolved?.bytes).toBe(73_400_320);
+      expect(resolved?.sha256).toBe("b".repeat(64));
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

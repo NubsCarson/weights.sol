@@ -4,7 +4,11 @@
 // ~256 KB cloned voice embeddings, gapless streaming Web Audio playback, and 16-bit WAV encoding.
 
 import { DEFAULT_GATEWAY, FALLBACK_GATEWAY, resolveDefaultThreads } from "./config.ts";
-import { isValidSignature, normalizeBaseUrl } from "./forever-magnet.ts";
+import {
+  isValidSignature,
+  normalizeBaseUrl,
+  supportsBinaryMediaGateway,
+} from "./forever-magnet.ts";
 import { resolveOrtWasmUrls } from "./ort-wasm-urls.ts";
 import type { VoiceAssetSpec } from "./types.ts";
 import type {
@@ -237,7 +241,7 @@ export function resolvePocketAssetUrls(
   }
   if (hasSig) {
     pushUnique(`${primary}/media/${encodeURIComponent(sig)}`);
-    if (fallback && fallback !== primary) {
+    if (fallback && fallback !== primary && supportsBinaryMediaGateway(fallback)) {
       pushUnique(`${fallback}/media/${encodeURIComponent(sig)}`);
     }
   }
